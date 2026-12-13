@@ -1,0 +1,114 @@
+// A single exact, owner-only DSH Connection route. It speaks Connection's unary
+// envelope so the desktop and browser clients both use their own transport.
+import { validRequest, steps } from './steps.js'
+
+export const endpoint = 'local-step-compact'
+const json = body => Response.json(body, { headers: { 'cache-control': 'no-store' } })
+const record = v => !!v && typeof v === 'object' && !Array.isArray(v)
+const exact = (v, keys) => record(v) && Object.keys(v).every(k => keys.includes(k))
+const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 512 && !/[\x00-\x1f/\\]/.test(id) && id !== '.' && id !== '..'
+
+// Turn a projection change or a non-log change (settings, request size, outcome)
+// into a wake-up. No repeated history reads or agent activation while idle.
+export class Changes {
+  constructor() {
+    this.pending = new Map()
+    this.revisions = new WeakMap()
+    this.serial = 0
+    this.closed = false
+  }
+  revision(session) { return this.revisions.get(session) ?? 0 }
+  notify(session) {
+    this.revisions.set(session, ++this.serial)
+    for (const finish of this.pending.get(session.id) ?? []) finish(true)
+  }
+  wait(id, signal, timeout = 25000) {
+    if (signal.aborted || this.closed) return Promise.resolve(false)
+    return new Promise(resolve => {
+      const group = this.pending.get(id) ?? new Set()
+      const finish = changed => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', abort)
+        group.delete(finish)
+        if (!group.size) this.pending.delete(id)
+        resolve(changed)
+      }
+      const abort = () => finish(false)
+      const timer = setTimeout(abort, timeout)
+      this.pending.set(id, group)
+      group.add(finish)
+      signal.addEventListener('abort', abort, { once: true })
+    })
+  }
+  stop() {
+    this.closed = true
+    for (const group of this.pending.values()) for (const finish of group) finish(false)
+  }
+}
+
+export function installPanel(ctx, service) {
+  const { changes } = service
+  ctx.sessionProjections.onChanged((session, key) => {
+    if (key === steps.key) changes.notify(session)
+  })
+  ctx.on('agent/created', ({ agent }) => { changes.notify(agent.session) })
+  ctx.on('agent-preset/selected', id => {
+    const agent = ctx.agents.get(id)
+    if (agent) changes.notify(agent.session)
+  })
+  ctx.connection.fetch.register({
+    path: `/api/${endpoint}`, methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      let packet
+      try {
+        if (request.method !== 'POST' || request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') throw Error()
+        const body = await request.text()
+        if (body.length > 4096) throw Error()
+        packet = JSON.parse(body)
+        if (packet?.method !== endpoint || packet.type !== 'client-request' || typeof packet.rpcId !== 'string') throw Error()
+      } catch { return new Response(null, { status: 400 }) }
+      const respond = result => json({ type: 'server-response', rpcId: packet.rpcId, result })
+      const reject = (code, details = {}) => respond({ ok: false, error: { code, message: code, details } })
+      const accept = value => respond({ ok: true, value })
+      const payload = packet.payload
+      if (!exact(payload, ['sessionId', 'req', 'after', 'createdAt', 'expected', 'review'])) return reject('invalid')
+      const { sessionId: id, req, after, createdAt, expected, review } = payload
+      if (!validId(id) || !validRequest(req) || req.action === 'help' || (after !== undefined &&
+          (req.action !== 'status' || !Number.isSafeInteger(after) || after < 0))) return reject('invalid')
+      if (expected !== undefined && (req.action === 'status' || typeof expected !== 'string' || expected.length > 150)) return reject('invalid')
+      if (review !== undefined && (!req.steps || typeof review !== 'string' || review.length !== 36)) return reject('invalid')
+      const signal = request.signal
+      try {
+        if (service.closed || signal.aborted) return reject('cancelled')
+        const current = ctx.agents.get(id)
+        if (current?.session.header.origin === 'subagent') return reject('session')
+        if (req.action !== 'status') {
+          if (!Number.isSafeInteger(createdAt) || createdAt < 0) return reject('session')
+          const { agent } = current ? { agent: current } : await ctx.sessionController.resolveAgent(id)
+          if (!agent || agent.session.id !== id || agent.session.header.createdAt !== createdAt ||
+              agent.session.header.origin === 'subagent' || agent !== ctx.agents.get(id)) return reject('session')
+          const result = await service.request(agent, req, signal, { expected, review })
+          if (result.kind === 'error') return reject(result.code ?? 'saveError', result.details)
+          return accept(service.snapshot(agent.session, agent))
+        }
+        // Subscribe synchronously with the revision check. A slow or background
+        // page cannot lose a revision between two reads. Cold sessions stay cold.
+        if (after !== undefined && (current ? changes.revision(current.session) : 0) === after &&
+            (!current || current.session.header.createdAt === createdAt)) {
+          const changed = await changes.wait(id, signal)
+          if (!changed) return accept(null)
+        }
+        if (service.closed || signal.aborted) return reject('cancelled')
+        const live = ctx.agents.get(id)
+        if (live) return live.session.header.origin === 'subagent' ? reject('session') : accept(service.snapshot(live.session, live))
+        const value = await ctx.sessionQuery.inspectSession(id, session => {
+          if (session.header.origin === 'subagent' || session.id !== id) return null
+          return { ...service.snapshot(session), revision: 0 }
+        }, signal)
+        const promoted = ctx.agents.get(id)
+        if (promoted?.session.header.origin === 'subagent') return reject('session')
+        return value ? accept(promoted ? service.snapshot(promoted.session, promoted) : value) : reject('session')
+      } catch { return reject(signal.aborted ? 'cancelled' : 'readError') }
+    },
+  })
+}

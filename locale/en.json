@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Step-based compaction",
+    "description": "Click Step compaction below the composer to view progress, model input and compaction counts. Gray means off and green means on. Limit edits keep progress and ask for confirmation if already reached. This per-chat panel works during generation without adding messages. Off by default. Summaries may cost tokens and omit details. Short histories may be skipped."
+  }
+}

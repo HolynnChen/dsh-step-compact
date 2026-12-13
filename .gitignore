@@ -1,0 +1,22 @@
+# Only project files are eligible for a default Git add.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/package.json
+!/cordis.patch.yml
+!/index.js
+!/client.js
+!/panel.js
+!/steps.js
+!/icon.svg
+!/locale/
+/locale/*
+!/locale/en.json
+!/locale/zh.json
+!/test/
+/test/*
+!/test/steps.test.js
+!/test/native.cjs
+!/test/run-native.mjs
+!/test/package.test.js
