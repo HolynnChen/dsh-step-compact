@@ -80,11 +80,47 @@ test('package exports resolve to bundled files and include both locale descripti
   }
 })
 
+test('backup picker uses only explicit catalog choices, including identical names and slashes in IDs', async () => {
+  let registration
+  const window = { __ModuleLoader__: { load(value) { registration = value } } }
+  const source = text('client.js').replace('      apply(ctx) {', '      backupKey, emptyBackup, findBackup, readBackupCatalog, apply(ctx) {')
+  runInNewContext(source, { window })
+  const api = registration.factory(() => ({}))
+  assert.ok(api.inject.includes('remote.session'))
+  const catalog = { default:{provider:'one',model:'family/name'}, groups:['one','two'].map(id => ({
+    id, name:'Provider', models:[{id:'family/name',name:'Summary'},{id:'',name:'Bad'}],
+  })), failures:[] }
+  const session = { modelCatalog:async () => ({ok:true,value:catalog}), selectModel:() => assert.fail('main model changed') }
+  const load = () => api.readBackupCatalog({remote:{session}})
+  const {groups, warning} = await load()
+  assert.equal(warning, null)
+  assert.equal(groups.length, 2)
+  assert.notEqual(groups[0].label, groups[1].label)
+  assert.equal(groups[0].models.length, 1)
+  assert.equal(api.backupKey(null), '')
+  assert.equal(api.backupKey(api.emptyBackup()), '')
+  assert.equal(api.findBackup(groups, ''), undefined)
+  const choice = {provider:'two',model:'family/name'}
+  const key = api.backupKey(choice)
+  assert.deepEqual({...api.findBackup(groups,key)}, choice)
+  catalog.groups.pop()
+  catalog.failures.push({id:'two'})
+  const partial = await load()
+  assert.equal(partial.warning, 'partialModels')
+  assert.equal(api.findBackup(partial.groups, key), undefined)
+  catalog.groups = []
+  assert.equal((await load()).warning, 'modelsError')
+  catalog.failures = []
+  assert.equal((await load()).warning, 'noModels')
+  session.modelCatalog = async () => ({ok:false})
+  await assert.rejects(load())
+})
+
 test('95 steps: scope capability, legacy writes, and RPC errors use separate paths', async () => {
   let module, state, error, response
   const calls = []
   const window = { __ModuleLoader__: { load(value) { module = value } } }
-  const source = text('client.js').replace("inject: ['slots', 'locale', 'connection']", 'useDashboard, supportsChildren')
+  const source = text('client.js').replace('      apply(ctx) {', '      useDashboard, supportsChildren, apply(ctx) {')
   runInNewContext(source, { window, AbortController, AbortSignal })
   let index
   const ui = module.factory(() => ({

@@ -693,6 +693,29 @@ test('detached and unmanaged children fail closed and the panel validates scope'
   c.step(1); await c.idle(); assert.equal(h.calls.length, 0)
 })
 
+test('fallback is opt-in per chat, survives other edits and clears explicitly', async () => {
+  const h = await harness(), a = h.make(), b = h.make('other')
+  a.modelSelection = { provider: 'chat', model: 'active', reasoningEffort: 'high' }
+  const backup = { provider: 'example', model: 'family/summary' }
+  const req = limit(20)
+  assert.equal((await a.panel()).value.backup, null)
+  assert.equal((await a.panel(req, {backup: {provider:'', model:''}})).error.code, 'backupInvalid')
+  assert.equal(h.records.size, 0)
+  await assert.rejects(a.tool({...req, backup}))
+  assert.equal((await a.panel(req, {backup})).ok, true)
+  assert.deepEqual((await a.panel()).value.backup, backup)
+  assert.equal((await b.panel()).value.backup, null)
+  a.step(1)
+  await a.command('every 25')
+  assert.deepEqual((await a.panel()).value.backup, backup)
+  const cleared = (await a.panel(limit(25), {backup:null})).value
+  assert.equal(cleared.backup, null)
+  assert.equal(cleared.plan.elapsed, 1)
+  assert.equal('backup' in h.records.get(a.id), false)
+  assert.equal((await a.panel()).value.backup, null)
+  assert.deepEqual(a.model.current(), { provider:'chat', model:'active', reasoningEffort:'high' })
+})
+
 test('idle failure blocks admission; stale or unrelated clicks cannot resume', async () => {
   const h = await harness(), a = h.make(), b = h.make('b')
   await a.panel(limit(95))
@@ -707,7 +730,7 @@ test('idle failure blocks admission; stale or unrelated clicks cannot resume', a
   let done=false
   const waiting = a.pre().then(d => {done=true;return d})
   await tick(); assert.equal(done,false)
-  const backup = {provider:'oltd',model:'gpt-reserve'}
+  const backup = {provider:'fixture',model:'sample/backup'}
   const proof = reviewed(await a.panel(limit(95), {backup}))
   assert.equal((await a.panel(limit(95), {...proof,backup})).ok,true)
   assert.equal((await a.panel({action:'retry'}, {hold,expected:status.ruleKey})).ok,false)

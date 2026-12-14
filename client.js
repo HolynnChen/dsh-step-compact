@@ -7,7 +7,10 @@ window.__ModuleLoader__.load({
     const key = 'localStepCompact', slot = 'conversation.composer.dock'
     const modes = ['every', 'turn', 'once', 'at']
     const zh = {
-      backup: '主模型压缩失败时使用备用模型', provider: '服务商 ID', model: '模型 ID', backupHint: '会将待压缩历史发送给备用服务商，可能产生费用。只用于按步压缩。', backupInvalid: '请填写有效的服务商和模型 ID。',
+      backup: '主模型压缩失败时使用备用模型', backupModel: '备用摘要模型', chooseBackup: '请选择备用模型',
+      backupHint: '主模型重试 3 次仍失败后，待摘要的历史将发送给所选服务商，可能产生额外费用。', backupInvalid: '请选择备用模型，或取消勾选。',
+      noModels: '没有可选模型，请先在 DSH 设置中配置模型。', modelsError: '暂时无法读取模型列表。', partialModels: '部分服务商的模型未能加载。',
+      unavailableBackup: '该模型不在当前列表中。可重新选择或取消勾选。', refreshModels: '刷新列表',
       reasoning: '摘要推理强度', followReasoning: '跟随当前模型设置', reasoningHint: '仅用于按步摘要。手动档位需摘要模型支持。',
       noLevels: '当前模型没有可手动选择的档位。', noReasoningOptions: '未能读取当前模型支持列表；可继续跟随当前设置。', reasoningInvalid: '推理强度无效。', reasoningUnavailable: '无法读取当前模型支持的推理强度；请使用跟随当前。', reasoningUnsupported: '当前模型不支持所选推理强度，请重新选择。',
       saveFirst: '请先保存或恢复设置，再点「重试压缩」。', savedHold: '保存后，请点「重试压缩」继续。', paused: '压缩暂停', child: '子智能体', main: '主会话', retryNow: '重试压缩', effort: '模型不支持当前推理强度。', limit: '服务商会话轮数已达上限。', protection: '摘要失败会暂停后续请求。', upgrade: '重启 DSH 后可使用压缩保护和备用模型。',
@@ -42,7 +45,10 @@ window.__ModuleLoader__.load({
       untouched: '取消会保留原规则。', back: '取消', accept: '确认保存并压缩',
     }
     const en = {
-      backup: 'Use a fallback if summarization fails', provider: 'Provider ID', model: 'Model ID', backupHint: 'History will be sent to this provider for scheduled summaries. Charges may apply.', backupInvalid: 'Enter valid provider and model IDs.',
+      backup: 'Use a fallback if summarization fails', backupModel: 'Fallback summary model', chooseBackup: 'Select a fallback model',
+      backupHint: 'After 3 unsuccessful retries, the selected provider will receive the history to summarize. Extra charges may apply.', backupInvalid: 'Choose a fallback model or uncheck the option.',
+      noModels: 'No models available. Add a model in DSH settings first.', modelsError: 'Could not load the model list.', partialModels: 'Some providers could not be loaded.',
+      unavailableBackup: 'This model is missing from the list. Choose another or uncheck the option.', refreshModels: 'Refresh list',
       reasoning: 'Summary reasoning effort', followReasoning: 'Follow current model', reasoningHint: 'By default, summaries follow this chat’s current model effort. Manual levels come from that model’s supported list. If the summarizer route does not support a selected level, compaction pauses with a warning.',
       noLevels: 'No manual levels for this model.', noReasoningOptions: 'Could not read this model’s supported levels; follow-current remains available.', reasoningInvalid: 'Invalid reasoning effort.', reasoningUnavailable: 'Could not read this model’s supported levels. Choose follow-current.', reasoningUnsupported: 'This model does not support the selected reasoning effort. Choose another level.',
       saveFirst: 'Save or reset settings before retrying.', savedHold: 'After saving, click Retry compaction to resume.', paused: 'Compaction paused', child: 'Sub-agent', main: 'Main chat', retryNow: 'Retry compaction', effort: 'Unsupported reasoning effort.', limit: 'Provider turn limit reached.', protection: 'Failed summaries pause further requests.', upgrade: 'Restart DSH to enable protection and fallback.',
@@ -296,7 +302,50 @@ window.__ModuleLoader__.load({
           t(data.warning), ' ', data.retry && t(plan.nextTurn ? 'rescheduleTurn' : 'reschedule')))
     }
 
-    function Popover({ t, anchor, panelId, close, dashboard, stateLabel }) {
+    // The catalog also contains a deployment default. Only the user's explicit
+    // provider/model pair belongs in the per-chat fallback rule.
+    const emptyBackup = () => ({ provider: '', model: '' })
+    const backupKey = route => route?.provider && route.model ? JSON.stringify([route.provider, route.model]) : ''
+    function backupGroups(catalog) {
+      return catalog.groups.flatMap(group => {
+        if (typeof group?.id !== 'string' || !/^[\w.-]{1,96}$/.test(group.id) || !Array.isArray(group.models)) return []
+        const models = group.models.filter(model => typeof model?.id === 'string' && /^[^\s\x00-\x1f\x7f]{1,180}$/.test(model.id)).map(model => {
+          const route = { provider: group.id, model: model.id }
+          return { key: backupKey(route), route, label: model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id }
+        })
+        const label = group.name && group.name !== group.id ? `${group.name} (${group.id})` : group.id
+        return models.length ? [{ id: group.id, label, models }] : []
+      })
+    }
+    const findBackup = (groups, key) => groups.flatMap(group => group.models).find(item => item.key === key)?.route
+    async function readBackupCatalog(ctx) {
+      const result = await ctx.remote.session.modelCatalog()
+      if (!result.ok) throw Error('Catalog unavailable')
+      const groups = backupGroups(result.value)
+      const warning = result.value.failures?.length ? (groups.length ? 'partialModels' : 'modelsError') : groups.length ? null : 'noModels'
+      return { groups, warning }
+    }
+    function useBackupCatalog(ctx, enabled) {
+      const [catalog, setCatalog] = useState(null), [revision, setRevision] = useState(0)
+      useEffect(() => {
+        setCatalog(null)
+        if (!enabled) return
+        let active = true
+        const failed = () => {
+          if (active) setCatalog({ groups: [], warning: 'modelsError' })
+          active = false
+        }
+        const timer = setTimeout(failed, 15000)
+        readBackupCatalog(ctx).then(result => {
+          if (active) setCatalog(result)
+        }, failed).finally(() => clearTimeout(timer))
+        return () => { active = false; clearTimeout(timer) }
+      }, [ctx, enabled, revision])
+      return { groups: catalog?.groups ?? [], warning: catalog?.warning, loading: !catalog,
+        refresh: () => setRevision(r => r + 1) }
+    }
+
+    function Popover({ ctx, t, anchor, panelId, close, dashboard, stateLabel }) {
       const { state: data, readError, saving, error, clear, save, reload } = dashboard
       const box = useRef(null), exit = useRef(null), cancel = useRef(null), input = useRef(null)
       const hintId = useId(), [hint, setHint] = useState(false)
@@ -308,7 +357,10 @@ window.__ModuleLoader__.load({
       const reasoningEffort = draft ? draft.reasoningEffort : data?.reasoningEffort ?? null
       const reasoning = data?.reasoning, efforts = reasoning?.efforts ?? []
       const reasoningInvalid = reasoningEffort !== null && reasoning?.available && !efforts.some(e => e.id === reasoningEffort)
-      const backupInvalid = backup && (!/^[\w.-]{1,96}$/.test(backup.provider) || !/^[^\s\x00-\x1f\x7f]{1,180}$/.test(backup.model))
+      const catalog = useBackupCatalog(ctx, !!backup)
+      const selectedKey = backupKey(backup), selected = findBackup(catalog.groups, selectedKey)
+      const backupHintId = useId()
+      const backupInvalid = !!backup && (!selectedKey || !selected && selectedKey !== backupKey(data?.backup))
       const editing = !!data?.enabled, busy = data?.active || data?.compacting
       const mode = draft?.mode ?? (editing ? data.rule.mode : 'every')
       const value = draft?.value ?? String(editing ? data.rule.n : 20)
@@ -316,10 +368,10 @@ window.__ModuleLoader__.load({
       const dirty = !editing || JSON.stringify(backup) !== JSON.stringify(data.backup) || children !== !!data.children || mode !== data.rule.mode || n !== data.rule.n ||
         'reasoningEffort' in data && reasoningEffort !== (data.reasoningEffort ?? null)
       const stale = draft && (data?.ruleKey !== draft.original || data.createdAt !== draft.createdAt)
-      const invalid = !data ? null : stale ? 'conflict' : backupInvalid ? 'backupInvalid' : !/^\d+$/.test(value) || n < 1 || !Number.isSafeInteger(n + data.total)
+      const invalid = !data ? null : stale ? 'conflict' : !/^\d+$/.test(value) || n < 1 || !Number.isSafeInteger(n + data.total)
         ? 'invalid' : n < opt.min ? 'past' : null
       const locked = !!readError || saving || !data
-      const blocked = locked || busy || (children && !supportsChildren(data)) || !!invalid || !!reasoningInvalid || data?.supported === false || !dirty
+      const blocked = locked || busy || (children && !supportsChildren(data)) || !!invalid || backupInvalid || !!reasoningInvalid || data?.supported === false || !dirty
       const outdated = !!review && (stale || review.ruleKey !== data?.ruleKey ||
         review.reasoningEffort !== undefined && review.reasoningEffort !== (reasoningEffort ?? null) ||
         review.mainDue && review.mode === 'turn' && (review.turns !== data.turns || !data.inTurn))
@@ -418,12 +470,28 @@ window.__ModuleLoader__.load({
         !supportsChildren(data) && h('div', { className: 'lsc-mini lsc-caution', role: 'status' }, t('legacyHost')),
         'backup' in data ? h(React.Fragment, null,
           h('label', { className: 'lsc-check lsc-option' }, h('input', { type: 'checkbox', checked: !!backup,
-            disabled: locked || busy || !!stale, onChange: e => change(mode, value, children, e.target.checked ? (data.backup ?? { provider: 'oltd', model: 'gpt-reserve' }) : null) }), t('backup')),
-          backup && h('div', { className: 'lsc-fields', style: { gridTemplateColumns: '1fr 1.5fr' } },
-            ...['provider', 'model'].map(k => h('label', { key: k }, t(k), h('input', { value: backup[k], autoComplete: 'off', spellCheck: false,
-              disabled: locked || busy || !!stale, maxLength: k === 'model' ? 180 : 96,
-              onChange: e => change(mode, value, children, { ...backup, [k]: e.target.value.trim() }) })))),
-          h('div', { className: 'lsc-mini' }, t('protection'), ' ', backup && t('backupHint')))
+            disabled: locked || busy || !!stale, onChange: e => change(mode, value, children, e.target.checked ? emptyBackup() : null) }), t('backup')),
+          backup && h(React.Fragment, null,
+            h('div', { className: 'lsc-row' },
+              h('label', { htmlFor: backupHintId + '-model' }, t('backupModel')),
+              h('button', { type: 'button', className: 'lsc-quiet lsc-mini', onClick: catalog.refresh,
+                disabled: locked || busy || !!stale || catalog.loading }, t('refreshModels'))),
+            h('select', { id: backupHintId + '-model', value: selectedKey, required: true,
+              disabled: locked || busy || !!stale || catalog.loading || !catalog.groups.length,
+              'aria-invalid': !!backupInvalid && !catalog.loading, 'aria-describedby': backupHintId,
+              onChange: e => change(mode, value, children, findBackup(catalog.groups, e.target.value) ?? emptyBackup()) },
+              h('option', { value: '' }, t(catalog.loading ? 'loading' : 'chooseBackup')),
+              selectedKey && !selected && h('option', { value: selectedKey, disabled: true }, backup.provider + ' / ' + backup.model),
+              ...catalog.groups.map(group => h('optgroup', { key: group.id, label: group.label },
+                ...group.models.map(item => h('option', { key: item.key, value: item.key }, item.label))))),
+            h('div', { id: backupHintId, className: 'lsc-mini', 'aria-live': 'polite' },
+              selectedKey && h('div', null, backup.provider + ' / ' + backup.model),
+              catalog.warning && h('div', { className: 'lsc-caution' }, t(catalog.warning)),
+              !catalog.loading && !['modelsError', 'partialModels'].includes(catalog.warning) && selectedKey && !selected &&
+                h('div', { className: 'lsc-caution' }, t('unavailableBackup')),
+              !catalog.loading && !selectedKey && !!catalog.groups.length && h('div', null, t('backupInvalid')),
+              t('backupHint'))),
+          h('div', { className: 'lsc-mini' }, t('protection')))
           : h('div', { className: 'lsc-mini lsc-caution' }, t('upgrade')),
         stale && h('button', { type: 'button', onClick: reset }, t('reset')),
         h('div', { className: 'lsc-mini' }, t('scope')),
@@ -493,10 +561,10 @@ window.__ModuleLoader__.load({
           icon(on ? 'M3 10h14M6 3l4 4 4-4M7 14l2.5 2.5L14 12' : symbol),
           h('span', { className: 'lsc-text' }, t(data?.holds?.length ? 'paused' : 'name')), h('span', { className: 'lsc-short' }, t(data?.holds?.length ? 'paused' : 'compactName')),
           icon(open ? 'M5 7.5l5 5 5-5' : 'M5 12.5l5-5 5 5', 12, 'lsc-caret')),
-        open && h(Popover, { key: data?.createdAt ?? 0, t, anchor, panelId, close, dashboard, stateLabel }))
+        open && h(Popover, { key: data?.createdAt ?? 0, ctx, t, anchor, panelId, close, dashboard, stateLabel }))
     }
     return {
-      inject: ['slots', 'locale', 'connection'],
+      inject: ['slots', 'locale', 'connection', 'remote', 'remote.session'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(key, { zh, en }))
         const t = ctx.locale.bind(key)

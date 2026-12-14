@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-step-compact",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Configure per-chat step compaction, following the selected reasoning effort or choosing a supported override.",
   "private": true,
   "type": "module",
@@ -22,7 +22,7 @@
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-connection"]
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-connection", "@deepseek-ai/dsh-api-remotes"]
     }
   }
 }

@@ -183,7 +183,7 @@ class StepCompactor {
     const plan = schedule(s, rule)
     const lines = [`本会话累计完成 ${s.total} 步 · ${plan.text}`]
     const stats = this.snapshot(session, agent)
-    lines.push('压缩保护 v1.6 · 主模型失败后自动重试 3 次 · 备用摘要模型：' + (rule?.backup ? rule.backup.provider + '/' + rule.backup.model : '未启用'))
+    lines.push('压缩保护 v1.7 · 主模型失败后自动重试 3 次 · 备用摘要模型：' + (rule?.backup ? rule.backup.provider + '/' + rule.backup.model : '未启用'))
     lines.push('摘要推理强度：' + (rule?.reasoningEffort ? `手动 ${rule.reasoningEffort}` : '跟随当前模型设置'))
     if (stats.holds.length) lines.push('有 ' + stats.holds.length + ' 个压缩任务待处理，请在「按步压缩」中重试。')
     if (stats.children) lines.push('已同步到本会话的子智能体，各自计步和压缩。')
