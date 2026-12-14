@@ -130,16 +130,18 @@ class StepCompactor {
 
   // A normal step may advance while the editor is open. A changed rule, model
   // selection, or new compaction invalidates the user's original editing context.
-  ruleKey(s, rule, agent, session = agent?.session) {
-    const selected = this.selection(agent, session)
+  ruleKey(s, rule, agent, selected = this.selection(agent)) {
     return JSON.stringify([rule?.mode, rule?.n, rule?.base, s.compactions, rule?.children?.since, rule?.backup,
       rule?.reasoningEffort, selected?.provider, selected?.model, selected?.reasoningEffort])
   }
 
   // The UI receives only counters, flags, model capability IDs and the current
   // rule. No user content enters this response.
-  snapshot(session, agent) {
-    const s = this.projection.stateOf(session)
+  snapshot(session, agent, observed) {
+    // Newer DSH exposes a read-only projection for dormant chats, not a live Session.
+    const view = observed?.[steps.key]
+    const s = view ? { ...view, compacted: view.lastCompact ?? 0 } : this.projection.stateOf(session)
+    const selected = view ? observed.modelSelection?.next ?? null : this.selection(agent, session)
     const rule = this.rule(session)
     const { text, ...plan } = schedule(s, rule)
     const note = this.notes.get(session)
@@ -154,8 +156,8 @@ class StepCompactor {
     }
     return {
       sessionId: session.id, createdAt: session.header.createdAt, revision: this.changes.revision(session),
-      ruleKey: this.ruleKey(s, rule, agent, session), options: editOptions(s, rule),
-      ...steps.wire.view(s), plan, rule: rule ? { mode: rule.mode, n: rule.n, base: rule.base } : null,
+      ruleKey: this.ruleKey(s, rule, agent, selected), options: editOptions(s, rule),
+      ...(view ?? steps.wire.view(s)), plan, rule: rule ? { mode: rule.mode, n: rule.n, base: rule.base } : null,
       backup: rule?.backup ?? null, reasoningEffort: rule?.reasoningEffort ?? null,
       holds: [...this.holds.values()].filter(h => h.root === session).map(h => ({
         id: h.id, child: h.agent.session !== session, total: h.total, reason: h.reason, waiting: !h.running,
@@ -166,7 +168,7 @@ class StepCompactor {
       triggered: metrics.triggered, succeeded: metrics.succeeded,
       statsWarning: !this.outcomes || !!metrics.unsaved, retry: !!retry,
       warning: note?.at === s.total && note.kind !== 'success' ? note.kind : null,
-      retained: this.retained(session), sent: this.sent.get(session) ?? null,
+      retained: view ? null : this.retained(session), sent: this.sent.get(session) ?? null,
     }
   }
 
@@ -183,7 +185,7 @@ class StepCompactor {
     const plan = schedule(s, rule)
     const lines = [`本会话累计完成 ${s.total} 步 · ${plan.text}`]
     const stats = this.snapshot(session, agent)
-    lines.push('压缩保护 v1.7 · 主模型失败后自动重试 3 次 · 备用摘要模型：' + (rule?.backup ? rule.backup.provider + '/' + rule.backup.model : '未启用'))
+    lines.push('压缩保护 v1.7.1 · 主模型失败后自动重试 3 次 · 备用摘要模型：' + (rule?.backup ? rule.backup.provider + '/' + rule.backup.model : '未启用'))
     lines.push('摘要推理强度：' + (rule?.reasoningEffort ? `手动 ${rule.reasoningEffort}` : '跟随当前模型设置'))
     if (stats.holds.length) lines.push('有 ' + stats.holds.length + ' 个压缩任务待处理，请在「按步压缩」中重试。')
     if (stats.children) lines.push('已同步到本会话的子智能体，各自计步和压缩。')

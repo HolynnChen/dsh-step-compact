@@ -440,6 +440,58 @@ test('the current chat wakes on new counters and writes, late subscriptions see 
   assert.equal((await waiting).value, null)
 })
 
+test('observeSession reads a dormant chat from projections, preserves rules, and releases each lease', async () => {
+  const h = await harness(), a = h.make()
+  a.modelSelection = { provider: 'demo', model: 'chat', reasoningEffort: 'medium' }
+  const backup = { provider: 'another', model: 'summary' }
+  await a.panel({ action: 'every', steps: 9 }, { backup, children: true })
+  a.step(1); a.emit('compaction/end', {}); a.step(2); a.step(3)
+  const live = (await a.panel()).value
+  h.agents.delete(a.id)
+  const values = { [steps.key]: steps.wire.view(a.session.state), modelSelection: {next:a.modelSelection} }
+  let released = 0, resumes = 0, header = a.session.header
+  h.sessionController.resolveAgent = async () => { resumes++; return {} }
+  h.sessionQuery = { async observeSession(id, {signal}) {
+    assert.equal(id, a.id)
+    assert.equal(signal.aborted, false)
+    return { header, projections: {values}, get events() { assert.fail('should not copy the log') },
+      [Symbol.dispose]() { released++ } }
+  } }
+  const dormant = (await a.panel()).value
+  for (const key of ['plan','options','total','compactions','ruleKey','backup','children','rule','retry']) {
+    assert.deepEqual(dormant[key], live[key], key)
+  }
+  assert.equal(dormant.plan.elapsed, 2)
+  assert.equal(dormant.retained, null)
+  assert.equal(dormant.revision, 0)
+  header = { ...header, origin: 'subagent' }
+  assert.equal((await a.panel()).error.code, 'session')
+  header = { ...a.session.header, id: 'unrelated' }
+  assert.equal((await a.panel()).error.code, 'session')
+  header = a.session.header
+  delete values[steps.key]
+  assert.equal((await a.panel()).error.code, 'readError')
+  assert.equal(released, 4)
+  assert.equal(resumes, 0)
+  assert.equal(h.calls.length, 0)
+})
+
+test('a chat activated during observation uses the latest live panel and releases the lease', async () => {
+  const h = await harness(), a = h.make()
+  a.step(1)
+  h.agents.delete(a.id)
+  let released = false
+  h.sessionQuery = { async observeSession() {
+    const values = { [steps.key]: steps.wire.view(a.session.state) }
+    h.agents.set(a.id, a); a.step(2)
+    return { header:a.session.header, projections:{values}, [Symbol.dispose]() { released = true } }
+  } }
+  const {value} = await a.panel()
+  assert.equal(released, true)
+  assert.equal(value.total, 2)
+  assert.equal(value.retained, 2)
+})
+
 test('cold reads do not resume, stale IDs and nested targets cannot mutate rules, disabled engines report errors', async () => {
   const h = await harness(), a = h.make(), child = h.make('b', { origin: 'subagent' })
   a.step(1); h.cold = a.session; h.agents.delete('a')

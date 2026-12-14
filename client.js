@@ -29,6 +29,7 @@ window.__ModuleLoader__.load({
       historyHint: '全部压缩包含手动、系统和插件成功生成的摘要。', stats: '自 1.1 版起，按步触发 {a} 次，成功 {b} 次。',
       allStats: '全部压缩成功 {a} 次，失败 {b} 次。', context: '当前上下文保留 {n} 步。', last: '最近一次成功压缩在累计第 {n} 步。',
       sentHint: '模型输入按最近一次主模型请求中的历史助手消息数计算。', initial: '本次加载后尚无主模型请求，暂显示上下文保留步数。',
+      inactiveContext: '会话恢复运行后显示上下文保留步数。',
       scope: '仅当前会话。摘要可能消耗模型额度并省略细节。', children: '同时应用于子智能体', childrenHint: '嵌套的子智能体也按同一规则独立计步和压缩。默认关闭。', childrenOn: '子智能体已启用', reviewChildren: '将同时应用于子智能体', reviewChildCount: '已有 {n} 个子智能体达到新上限，需要确认。', reviewMain: '主会话也达到新上限，将同时压缩主会话。', reviewOnlyChildren: '主会话尚未达到新上限，只会压缩已达标的子智能体。', saved: '修改已保存', enabled: '已启用', disabled: '已关闭，系统自带压缩不受影响。',
       legacyHost: '按步压缩后台尚未加载子智能体功能。请完全退出并重新打开 DeepSeek Harness。',
       incompatible: '后台无法识别保存请求，请重启 DeepSeek Harness 后重试。',
@@ -67,6 +68,7 @@ window.__ModuleLoader__.load({
       historyHint: 'Compactions include all successful manual, system and scheduled summaries.', stats: 'Since v1.1, {a} scheduled attempts with {b} successful.',
       allStats: 'All sources had {a} successes and {b} failures.', context: 'Current context holds {n} steps.', last: 'Last compacted at step {n} overall.',
       sentHint: 'Model input counts prior assistant messages in the latest main model request.', initial: 'No main request since loading. Showing retained steps instead.',
+      inactiveContext: 'The retained step count will appear when the chat resumes.',
       scope: 'This chat only. Summaries may cost tokens and omit details.', children: 'Also apply to sub-agents', childrenHint: 'Nested sub-agents use the same rule and count and compact independently. Off by default.', childrenOn: 'Sub-agents enabled', reviewChildren: 'This will also apply to sub-agents.', reviewChildCount: '{n} sub-agents have reached the new limit and need confirmation.', reviewMain: 'The main chat has also reached the new limit and will be compacted.', reviewOnlyChildren: 'The main chat has not reached the new limit; only the due sub-agents will be compacted.', saved: 'Changes saved', enabled: 'Enabled', disabled: 'Off. Built-in compaction remains available.',
       legacyHost: 'The plugin backend has not loaded sub-agent support. Fully quit and reopen DeepSeek Harness.',
       incompatible: 'The backend rejected the settings format. Restart DeepSeek Harness and try again.',
@@ -279,6 +281,7 @@ window.__ModuleLoader__.load({
       const percent = plan.span ? Math.min(100, Math.round(plan.elapsed * 100 / plan.span)) : 0
       const cell = (key, n, title) => h('div', { title }, h('dt', null, t(key)), h('dd', null, n))
       const stats = t('stats', { a: data.triggered, b: data.succeeded })
+      const inputHint = t(data.sent !== null ? 'sentHint' : data.retained === null ? 'inactiveContext' : 'initial')
       return h(React.Fragment, null,
         data.enabled && data.supported !== false && h('div', { className: 'lsc-progress' },
           h('div', { className: 'lsc-row' }, h('strong', { className: 'lsc-main' }, nextLabel(t, data)),
@@ -290,12 +293,12 @@ window.__ModuleLoader__.load({
         h('dl', { className: 'lsc-grid', 'aria-label': t('statistics') },
           cell('turns', data.turns), cell('total', data.total), cell(data.inTurn ? 'turnSteps' : 'prior', data.turnSteps),
           cell('compressed', data.compactions, t('historyHint')), cell('runs', data.triggered, stats),
-          cell(data.sent === null ? 'retained' : 'sent', data.sent ?? data.retained, t(data.sent === null ? 'initial' : 'sentHint'))),
+          cell(data.sent === null ? 'retained' : 'sent', data.sent ?? data.retained ?? '—', inputHint)),
         h('div', { className: 'lsc-row lsc-info lsc-mini' },
           h('details', null, h('summary', null, t('about')),
             h('div', null, t('historyHint'), ' ', t('allStats', { a: data.compactions, b: Math.max(0, data.attempts - data.compactions - Number(data.compacting)) })),
             h('div', null, stats), data.lastCompact !== null && h('div', null, label(t, 'last', data.lastCompact)),
-            h('div', null, label(t, 'context', data.retained), ' ', t(data.sent === null ? 'initial' : 'sentHint'))),
+            h('div', null, data.retained !== null && label(t, 'context', data.retained) + ' ', inputHint)),
           data.step && h('span', null, label(t, 'current', data.step))),
         data.statsWarning && h('div', { className: 'lsc-note lsc-caution' }, t('statsWarning')),
         !data.holds?.length && data.warning && data.enabled && !data.active && !data.compacting && h('div', { className: 'lsc-note lsc-caution', role: 'status' },
@@ -319,8 +322,13 @@ window.__ModuleLoader__.load({
     }
     const findBackup = (groups, key) => groups.flatMap(group => group.models).find(item => item.key === key)?.route
     async function readBackupCatalog(ctx) {
-      const result = await ctx.remote.session.modelCatalog()
-      if (!result.ok) throw Error('Catalog unavailable')
+      // The models namespace is optional on older DSH clients. Resolve it on
+      // each refresh and only use the legacy endpoint when the new one is absent.
+      const models = ctx.get('remote.models')
+      const result = typeof models?.catalog === 'function'
+        ? await models.catalog()
+        : await ctx.remote.session.modelCatalog?.()
+      if (!result?.ok || !Array.isArray(result.value?.groups)) throw Error('Catalog unavailable')
       const groups = backupGroups(result.value)
       const warning = result.value.failures?.length ? (groups.length ? 'partialModels' : 'modelsError') : groups.length ? null : 'noModels'
       return { groups, warning }

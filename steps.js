@@ -13,6 +13,7 @@ function view(s) {
     turns: s.turns, total: s.total, turnSteps: s.turnSteps, inTurn: s.inTurn,
     step: s.open?.step ?? null, compactions: s.compactions, compacting: s.compacting,
     attempts: s.attempts, lastCompact: s.compactions ? s.compacted : null,
+    ready: s.ready, failed: s.failed,
   })
   return views.get(s)
 }
@@ -24,7 +25,8 @@ export const steps = {
     viewSchema: { parse(v) {
       if (!v || ![v.total, v.turns, v.turnSteps, v.compactions, v.attempts].every(count) ||
           (v.step !== null && !positive(v.step)) || (v.lastCompact !== null && !count(v.lastCompact)) ||
-          typeof v.inTurn !== 'boolean' || typeof v.compacting !== 'boolean') throw new Error('Invalid step metrics')
+          typeof v.inTurn !== 'boolean' || typeof v.compacting !== 'boolean' || typeof v.ready !== 'boolean' ||
+          !(v.failed === -1 || count(v.failed) && v.failed <= v.total)) throw new Error('Invalid step metrics')
       return v
     } },
   },

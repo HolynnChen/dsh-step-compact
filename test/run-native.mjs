@@ -13,7 +13,7 @@ while (parse(archive).base !== 'app.asar' && dirname(archive) !== archive) archi
 if (parse(archive).base !== 'app.asar') throw Error('This optional integration test needs a DSH Desktop app.asar build.')
 const root = fileURLToPath(new URL('../', import.meta.url))
 const entry = join(root, 'test', 'native.cjs')
-const permitted = [archive, join(archive, '*'), entry, ...['package.json', 'index.js', 'panel.js', 'routes.js', 'steps.js'].map(name => join(root, name))]
+const permitted = [archive, join(archive, '*'), entry, ...['package.json', 'index.js', 'panel.js', 'routes.js', 'steps.js', 'client.js'].map(name => join(root, name))]
 const args = ['--permission', ...permitted.map(path => `--allow-fs-read=${path}`), entry]
 if (process.argv.includes('--services-only')) args.push('--services-only')
 const env = { ELECTRON_RUN_AS_NODE: '1', DSH_INSTALL_DIR: cli }

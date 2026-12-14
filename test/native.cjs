@@ -1,9 +1,11 @@
 'use strict'
 // Launch via run-native.mjs. Everything below runs in one fresh, read-only Electron process.
 const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
 const { createRequire } = require('node:module')
 const { join } = require('node:path')
 const { setImmediate: tick } = require('node:timers/promises')
+const { runInNewContext } = require('node:vm')
 assert.ok(process.versions.electron && process.permission, 'Use run-native.mjs in DSH Desktop')
 for (const permission of ['fs.write', 'net', 'child']) assert.equal(process.permission.has(permission), false)
 const fromDSH = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
@@ -11,7 +13,9 @@ const cli = fromDSH('./package.json')
 assert.equal(cli.name, '@deepseek-ai/dsh')
 const pkg = name => fromDSH(`@deepseek-ai/${name}`)
 const { Context } = pkg('cordis')
-const { Session, SessionId, SessionStore } = pkg('dsh-session')
+const sessionApi = pkg('dsh-session')
+const { SessionId } = sessionApi
+const { Session, SessionStore } = sessionApi.SessionStore ? sessionApi : pkg('dsh-session-store')
 const { SessionProjectionRegistry } = pkg('dsh-session-projection')
 const { CommandRuntime } = pkg('dsh-commands')
 const { TokenMeter } = pkg('dsh-token-meter')
@@ -37,7 +41,7 @@ class OfflineEngine extends BasicCompactionEngine {
   }
 }
 
-function makeAgent(root, name, meta) {
+async function makeAgent(root, name, meta) {
   const agent = {
     id: SessionId(`offline-${name}`), options: model, status: 'idle', maintenance: 0,
     runMaintenance(task) {
@@ -49,7 +53,19 @@ function makeAgent(root, name, meta) {
     async whenIdle() { await this.pending },
   }
   agent.ctx = createScope(root, agent).ctx
-  agent.session = agent.ctx.get('sessions').create(agent.id, meta ? { meta } : undefined)
+  const sessions = agent.ctx.get('sessions')
+  if (sessions.create) {
+    agent.session = sessions.create(agent.id, meta ? { meta } : undefined)
+  } else {
+    await agent.ctx.effect(async function* () {
+      const data = await agent.ctx.get('sessionData').create(agent.id, meta)
+      yield () => data.close()
+      agent.session = sessions.prepare(data, { mode: 'create' })
+      await data.flush()
+      yield sessions.enter(agent.session)
+      sessions.announce(agent.session)
+    })
+  }
   assert.equal(agent.session.seq, 0)
   return agent
 }
@@ -118,7 +134,7 @@ function snapshot(agent) {
 }
 
 // The newest assistant and every result from its batch must remain verbatim on the surface.
-function verifyCommit(agent, before, tail, turn) {
+async function verifyCommit(agent, before, tail, turn) {
   const { session } = agent
   const log = session.snapshotEvents(before.seq)
   const [start, summary, checkpoint, end] = log.filter(e => e.type.startsWith('compaction/') || e.surfaceOp?.op === 'replace')
@@ -146,13 +162,18 @@ function verifyCommit(agent, before, tail, turn) {
   assert.ok(callIds.length > 0)
   assert.ok(results.every(message => message.role === 'tool'))
   assert.deepEqual(results.map(message => message.toolCallId), callIds)
-  const replay = Session.create(session.id, session.snapshotEvents(), session.header)
-  assert.deepEqual(replay.deriveMessages(), session.deriveMessages())
+  const data = Session.create ? undefined : await agent.ctx.get('sessionData').create(session.header, { seed: await session.readEvents() })
+  try {
+    const replay = data ? Session.fromData(data, { mode: 'create' }) : Session.create(session.id, session.snapshotEvents(), session.header)
+    assert.deepEqual(replay.deriveMessages(), session.deriveMessages())
+  } finally {
+    await data?.close()
+  }
   console.log(`PASS ${agent.id} turn=${turn} surface=[${before.nodes}] -> [${after.nodes}] tokens=${before.tokens}->${after.tokens} retained=[${callIds}]`)
 }
 
 async function nativeServices(root) {
-  const agent = makeAgent(root, 'services')
+  const agent = await makeAgent(root, 'services')
   const { session } = agent
   const engine = root.get('compaction')
   assert.ok(engine instanceof BasicCompactionEngine)
@@ -167,7 +188,7 @@ async function nativeServices(root) {
   assert.equal(session.seq, before.seq, 'unsafe selection must not write any marker')
   const result = await engine.compactRegion(start, cutoff, agent, signal())
   assert.deepEqual(result.shadowedRange, { start, end: cutoff })
-  verifyCommit(agent, before, tail, 1)
+  await verifyCommit(agent, before, tail, 1)
   await finish(agent, 1)
   console.log('PASS rejected split tool pair before any writes; native summary replayed')
 }
@@ -203,6 +224,43 @@ async function preStep(agent, turn, n, reject = false) {
   return messages
 }
 
+// Exercise the picker through the installed Cordis namespace and the real
+// generated descriptor. The in-memory carrier answers only the catalog read.
+async function testCatalog() {
+  const client = new Context()
+  const calls = []
+  const route = { provider: 'offline', model: 'family/summary' }
+  const catalog = { default: route, routableProviders: [route.provider], failures: [],
+    groups: [{ id: route.provider, name: 'Offline', models: [{id: route.model, name: 'Summary'}] }] }
+  try {
+    client.provide('connection', { interactions: 'none', rpc: {
+      open() { throw Error('unexpected stream') },
+      async call(path, method, payload) {
+        calls.push([path, method, JSON.parse(JSON.stringify(payload))])
+        return { ok: true, value: catalog }
+      },
+    } })
+    await client.plugin(pkg('dsh-typert-registry/client'))
+    await client.plugin(pkg('dsh-api-gateway/client'))
+    await client.remote.$mount(pkg('dsh-api-settings-controller/remote').default)
+    await client.remote.$mount(pkg('dsh-api-session-controller/remote').default)
+    const method = client.get('remote.models')?.catalog ? 'models/catalog' : 'session/modelCatalog'
+    let registration
+    const source = readFileSync(join(__dirname, '..', 'client.js'), 'utf8')
+    runInNewContext(source.replace('      apply(ctx) {', '      readBackupCatalog, findBackup, backupKey, apply(ctx) {'),
+      { window: { __ModuleLoader__: { load(value) { registration = value } } } })
+    const picker = registration.factory(() => ({}))
+    await client.plugin({ inject: picker.inject.filter(key => key.startsWith('remote')), async apply(ctx) {
+      const {groups, warning} = await picker.readBackupCatalog(ctx)
+      assert.equal(warning, null)
+      assert.equal(picker.findBackup(groups, ''), undefined)
+      assert.deepEqual({...picker.findBackup(groups, picker.backupKey(route))}, route)
+    } })
+    assert.deepEqual(calls, [['/api', method, {args:{}}]])
+    console.log(`PASS native client ${method}, explicit backup selection and no model switch`)
+  } finally { await client.fiber.dispose() }
+}
+
 async function testPlugin(root, plugin) {
   const rows = new Map(), counts = new Map(), live = new Map()
   let tool, closed = false
@@ -232,13 +290,14 @@ async function testPlugin(root, plugin) {
     carrier.fetch(new Request(new URL(url, 'http://offline/'), init), server.browserPeer) } })
   const rpc = client.get('connection').rpc
   root.provide('sessionController', { resolveAgent: async id => ({ agent: live.get(id) }) })
-  root.provide('sessionQuery', { inspectSession: async () => { throw Error('unexpected cold read') } })
+  if (Session.create) root.provide('sessionQuery', { inspectSession: async () => { throw Error('unexpected cold read') } })
+  else await root.plugin(pkg('dsh-session-query').SessionQueryEngine)
   root.provide('agents', { get: id => live.get(id), list: () => [...live.values()] })
   const owners = new Map()
   root.provide('subagents', { rootOf: child => owners.get(child) })
   const fiber = root.plugin(plugin)
   await fiber
-  const agent = makeAgent(root, 'plugin')
+  const agent = await makeAgent(root, 'plugin')
   live.set(agent.id, agent)
   const { session } = agent
   const dashboard = async (req = { action: 'status' }, after) => {
@@ -273,7 +332,7 @@ async function testPlugin(root, plugin) {
   const progress = await command(agent, 'status')
   assert.match(progress, /还差 1 步/)
   assert.equal(await run({ action: 'status' }), progress)
-  assert.match(await run({ action: 'status' }, makeAgent(root, 'other')), /未开启/)
+  assert.match(await run({ action: 'status' }, await makeAgent(root, 'other')), /未开启/)
 
   // The next admitted pre-step is inside the turn. Rejecting it must do nothing.
   begin(agent, 4)
@@ -283,7 +342,7 @@ async function testPlugin(root, plugin) {
   await preStep(agent, 4, 2, true)
   assert.equal(count(), 0)
   await preStep(agent, 4, 2)
-  verifyCommit(agent, before, tail, 4)
+  await verifyCommit(agent, before, tail, 4)
   assert.equal(agent.maintenance, 0)
   assert.equal(count(), 1)
 
@@ -304,7 +363,7 @@ async function testPlugin(root, plugin) {
   assert.deepEqual(dispatch, ['compactNow'])
   assert.equal(agent.maintenance, 1)
   assert.equal(count(), 2)
-  verifyCommit(agent, idle, last, null)
+  await verifyCommit(agent, idle, last, null)
   assert.match(await command(agent, 'status'), /还差 2 步/)
   const after = await dashboard()
   assert.equal(after.turns, 4)
@@ -314,10 +373,25 @@ async function testPlugin(root, plugin) {
   assert.equal(after.succeeded, 2)
   assert.equal(after.retained, 1)
   const beforeUI = session.seq
+  if (!Session.create) {
+    live.delete(agent.id)
+    const dormant = await dashboard()
+    assert.equal(dormant.revision, 0)
+    assert.equal(dormant.total, after.total)
+    assert.equal(dormant.compactions, after.compactions)
+    assert.deepEqual(dormant.plan, after.plan)
+    assert.equal(dormant.ruleKey, after.ruleKey)
+    assert.equal(dormant.retained, null)
+    live.set(agent.id, agent)
+    console.log('PASS observed panel without an active agent, with no new events')
+  }
   assert.equal((await dashboard({ action: 'turn', steps: 8 })).plan.left, 8)
   assert.equal((await dashboard({ action: 'off' })).enabled, false)
   assert.equal(beforeUI, session.seq)
-  assert.equal(root.get('sessionProjections').snapshot(session).values.localStepCompact.compactions, 2)
+  const projections = root.get('sessionProjections')
+  const projected = projections.getProjections ? projections.getProjections(session) : projections.snapshot(session)
+  assert.equal(projected.error, undefined)
+  assert.equal(projected.values.localStepCompact.compactions, 2)
   assert.match(await command(agent, 'status'), /未开启/)
   begin(agent, 5)
   const mid = session.seq
@@ -381,7 +455,7 @@ async function testPlugin(root, plugin) {
   assert.equal((await dashboard()).rule.base, original.rule.base)
   assert.equal(session.snapshotEvents(beforeChange).some(e => e.type.startsWith('command/')), false)
   console.log('PASS native edit inherited progress, confirmation details, explicit idle compaction exactly once')
-  const child = makeAgent(root, 'child', { origin: 'subagent', parentSession: agent.id, delegationDepth: 1 })
+  const child = await makeAgent(root, 'child', { origin: 'subagent', parentSession: agent.id, delegationDepth: 1 })
   live.set(child.id, child)
   owners.set(child, agent)
   assert.equal(child.session.header.origin, 'subagent')
@@ -401,7 +475,7 @@ async function testPlugin(root, plugin) {
   assert.equal(session.seq, parentSeq)
   console.log('PASS panel opt-in via native RPC, child-only compaction and opt-out')
   // Drive the installed summarizer, including its real ctx.llm.stream() boundary.
-  const guarded = makeAgent(root, 'guarded')
+  const guarded = await makeAgent(root, 'guarded')
   live.set(guarded.id, guarded)
   engine.summarize = BasicCompactionEngine.prototype.summarize
   const dispatches = []
@@ -423,7 +497,7 @@ async function testPlugin(root, plugin) {
     }
   }()
   const remove = llmRuntime.registerAdapter(['offline','reserve'], adapter)
-  const sample = makeAgent(root, 'efforts')
+  const sample = await makeAgent(root, 'efforts')
   live.set(sample.id, sample)
   sample.model = { current: () => ({ ...model, reasoningEffort: 'high' }) }
   const setEffort = reasoningEffort => send({sessionId: sample.id, createdAt: sample.session.header.createdAt,
@@ -474,14 +548,29 @@ async function testPlugin(root, plugin) {
 
 async function main() {
   console.log(`DSH ${cli.version}, Electron ${process.versions.electron}, Node ${process.version}, in-memory only`)
+  const { evaluatePluginCompatibility } = pkg('dsh-app-boot')
+  const manifest = require('../package.json')
+  assert.equal(evaluatePluginCompatibility(manifest), undefined)
+  for (const version of ['0.2.2-rc.5', '0.3.0-rc.2', '0.3.0']) {
+    assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined, version)
+  }
+  assert.ok(evaluatePluginCompatibility(manifest, {}, '0.4.0'))
   const root = new Context()
   try {
+    if (!Session.create) {
+      // The shipped provider keeps all data in memory without a persistence backend.
+      await root.plugin(pkg('dsh-session-data-persisted').default)
+      assert.equal(root.get('sessionPersistence'), undefined)
+    }
     for (const service of [SessionStore, SessionProjectionRegistry, CommandRuntime, llm.default, TokenMeter]) {
       await root.plugin(service)
     }
     await root.plugin(OfflineEngine, { auto: false })
     await nativeServices(root)
-    if (!process.argv.includes('--services-only')) await testPlugin(root, await import('../index.js'))
+    if (!process.argv.includes('--services-only')) {
+      await testCatalog()
+      await testPlugin(root, await import('../index.js'))
+    }
   } finally {
     await root.fiber.dispose()
   }

@@ -1,10 +1,10 @@
 {
   "name": "@local/dsh-step-compact",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Configure per-chat step compaction, following the selected reasoning effort or choosing a supported override.",
   "private": true,
   "type": "module",
-  "engines": { "dsh": ">=0.2.2-rc.5 <0.3.0" },
+  "engines": { "dsh": ">=0.2.2-rc.5 <0.3.0 || ^0.3.0-rc.2" },
   "scripts": {
     "test": "node --test test/steps.test.js test/package.test.js test/retry.test.js",
     "test:native": "node test/run-native.mjs"

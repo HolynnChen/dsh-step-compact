@@ -47,6 +47,24 @@ export class Changes {
   }
 }
 
+async function readDormant(query, service, id, signal) {
+  const read = (session, values) => {
+    if (session.header.origin === 'subagent' || session.id !== id) return null
+    return { ...service.snapshot(session, undefined, values), revision: 0,
+      reasoning: { selection: null, available: false, efforts: [] } }
+  }
+  if (typeof query.inspectSession === 'function') return query.inspectSession(id, session => read(session), signal)
+  const observation = await query.observeSession(id, { signal })
+  try {
+    const { header, projections } = observation
+    if (signal.aborted || service.closed) return null
+    if (!projections?.values?.[steps.key] || projections.meta?.[steps.key]?.error) throw Error('Step metrics unavailable')
+    return read({ id: header.id, header }, projections.values)
+  } finally {
+    observation[Symbol.dispose]()
+  }
+}
+
 export function installPanel(ctx, service) {
   const { changes } = service
   ctx.sessionProjections.onChanged((session, key) => {
@@ -128,14 +146,12 @@ export function installPanel(ctx, service) {
         if (service.closed || signal.aborted) return reject('cancelled')
         const live = ctx.agents.get(id)
         if (live) return live.session.header.origin === 'subagent' ? reject('session') : accept(await service.panelSnapshot(live.session, live, signal))
-        const value = await ctx.sessionQuery.inspectSession(id, session => {
-          if (session.header.origin === 'subagent' || session.id !== id) return null
-          return { ...service.snapshot(session), revision: 0,
-            reasoning: { selection: null, available: false, efforts: [] } }
-        }, signal)
+        const value = await readDormant(ctx.sessionQuery, service, id, signal)
+        if (service.closed || signal.aborted) return reject('cancelled')
         const promoted = ctx.agents.get(id)
         if (promoted?.session.header.origin === 'subagent') return reject('session')
-        return value ? accept(promoted ? await service.panelSnapshot(promoted.session, promoted, signal) : value) : reject('session')
+        if (promoted) return accept(await service.panelSnapshot(promoted.session, promoted, signal))
+        return value ? accept(value) : reject('session')
       } catch { return reject(signal.aborted ? 'cancelled' : 'readError') }
     },
   })

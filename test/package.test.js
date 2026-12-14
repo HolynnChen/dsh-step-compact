@@ -80,18 +80,53 @@ test('package exports resolve to bundled files and include both locale descripti
   }
 })
 
-test('backup picker uses only explicit catalog choices, including identical names and slashes in IDs', async () => {
+function backupPicker() {
   let registration
   const window = { __ModuleLoader__: { load(value) { registration = value } } }
   const source = text('client.js').replace('      apply(ctx) {', '      backupKey, emptyBackup, findBackup, readBackupCatalog, apply(ctx) {')
   runInNewContext(source, { window })
-  const api = registration.factory(() => ({}))
+  return registration.factory(() => ({}))
+}
+
+test('backup picker reads models/catalog on the upgraded client and resolves it again on refresh', async () => {
+  const api = backupPicker()
+  assert.ok(!api.inject.includes('remote.models'), 'older clients must still activate')
+  let calls = 0
+  const route = { provider: 'fresh', model: 'family/model' }
+  const models = { async catalog(...args) {
+    assert.equal(this, models)
+    assert.deepEqual(args, [])
+    calls++
+    return { ok: true, value: { groups: [{id:route.provider, models:[{id:route.model}]}], failures:[], default:route } }
+  } }
+  const ctx = {
+    get(key) { assert.equal(key, 'remote.models'); return models },
+    remote: { get models() { assert.fail('models is optional and is not injected') }, session: {} },
+  }
+  const result = await api.readBackupCatalog(ctx)
+  assert.equal(result.warning, null)
+  assert.equal(api.findBackup(result.groups, ''), undefined)
+  assert.deepEqual({...api.findBackup(result.groups, api.backupKey(route))}, route)
+  assert.equal(calls, 1)
+  let legacyCalls = 0
+  ctx.remote.session.modelCatalog = async () => { legacyCalls++; return {ok:true, value:{groups:[]}} }
+  ctx.get = () => ({ catalog:async () => ({ok:false, error:{code:'remote-access/denied'}}) })
+  await assert.rejects(api.readBackupCatalog(ctx), /Catalog unavailable/)
+  assert.equal(legacyCalls, 0)
+  ctx.get = () => models
+  await api.readBackupCatalog(ctx)
+  assert.equal(calls, 2)
+  assert.equal(legacyCalls, 0)
+})
+
+test('legacy backup picker uses only explicit catalog choices, including identical names and slashes in IDs', async () => {
+  const api = backupPicker()
   assert.ok(api.inject.includes('remote.session'))
   const catalog = { default:{provider:'one',model:'family/name'}, groups:['one','two'].map(id => ({
     id, name:'Provider', models:[{id:'family/name',name:'Summary'},{id:'',name:'Bad'}],
   })), failures:[] }
   const session = { modelCatalog:async () => ({ok:true,value:catalog}), selectModel:() => assert.fail('main model changed') }
-  const load = () => api.readBackupCatalog({remote:{session}})
+  const load = () => api.readBackupCatalog({get:() => undefined, remote:{session}})
   const {groups, warning} = await load()
   assert.equal(warning, null)
   assert.equal(groups.length, 2)
@@ -114,6 +149,8 @@ test('backup picker uses only explicit catalog choices, including identical name
   assert.equal((await load()).warning, 'noModels')
   session.modelCatalog = async () => ({ok:false})
   await assert.rejects(load())
+  delete session.modelCatalog
+  await assert.rejects(load(), /Catalog unavailable/)
 })
 
 test('95 steps: scope capability, legacy writes, and RPC errors use separate paths', async () => {
