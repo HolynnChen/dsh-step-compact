@@ -37,7 +37,7 @@ class OfflineEngine extends BasicCompactionEngine {
   }
 }
 
-function makeAgent(root, name) {
+function makeAgent(root, name, meta) {
   const agent = {
     id: SessionId(`offline-${name}`), options: model, status: 'idle', maintenance: 0,
     runMaintenance(task) {
@@ -49,7 +49,7 @@ function makeAgent(root, name) {
     async whenIdle() { await this.pending },
   }
   agent.ctx = createScope(root, agent).ctx
-  agent.session = agent.ctx.get('sessions').create(agent.id)
+  agent.session = agent.ctx.get('sessions').create(agent.id, meta ? { meta } : undefined)
   assert.equal(agent.session.seq, 0)
   return agent
 }
@@ -233,7 +233,9 @@ async function testPlugin(root, plugin) {
   const rpc = client.get('connection').rpc
   root.provide('sessionController', { resolveAgent: async id => ({ agent: live.get(id) }) })
   root.provide('sessionQuery', { inspectSession: async () => { throw Error('unexpected cold read') } })
-  root.provide('agents', { get: id => live.get(id) })
+  root.provide('agents', { get: id => live.get(id), list: () => [...live.values()] })
+  const owners = new Map()
+  root.provide('subagents', { rootOf: child => owners.get(child) })
   const fiber = root.plugin(plugin)
   await fiber
   const agent = makeAgent(root, 'plugin')
@@ -379,6 +381,88 @@ async function testPlugin(root, plugin) {
   assert.equal((await dashboard()).rule.base, original.rule.base)
   assert.equal(session.snapshotEvents(beforeChange).some(e => e.type.startsWith('command/')), false)
   console.log('PASS native edit inherited progress, confirmation details, explicit idle compaction exactly once')
+  const child = makeAgent(root, 'child', { origin: 'subagent', parentSession: agent.id, delegationDepth: 1 })
+  live.set(child.id, child)
+  owners.set(child, agent)
+  assert.equal(child.session.header.origin, 'subagent')
+  const parentSeq = session.seq
+  const setChildren = children => send({ sessionId: agent.id, createdAt: session.header.createdAt,
+    req: { action: 'every', steps: 2 }, children })
+  assert.equal((await setChildren(true)).value.children, true)
+  begin(child, 1)
+  step(child, 1, 1, { calls: 1 }); step(child, 1, 2, { calls: 1 })
+  await preStep(child, 1, 3)
+  assert.equal(events(child.session, 'compaction/end').length, 1)
+  assert.equal(events(child.session, 'compaction/end')[0].data.error, undefined)
+  assert.equal((await setChildren(false)).value.children, false)
+  step(child, 1, 3); step(child, 1, 4)
+  await finish(child, 1)
+  assert.equal(events(child.session, 'compaction/end').length, 1)
+  assert.equal(session.seq, parentSeq)
+  console.log('PASS panel opt-in via native RPC, child-only compaction and opt-out')
+  // Drive the installed summarizer, including its real ctx.llm.stream() boundary.
+  const guarded = makeAgent(root, 'guarded')
+  live.set(guarded.id, guarded)
+  engine.summarize = BasicCompactionEngine.prototype.summarize
+  const dispatches = []
+  let outage = true
+  const adapter = new class extends llm.LlmAdapter {
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], ...(provider === 'offline' ? { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } } : {}) }
+    }
+    async * stream(opts) {
+      dispatches.push([opts.provider,opts.model,opts.reasoningEffort,opts.purpose])
+      if (opts.sessionId !== 'offline-efforts' && (outage || opts.provider === 'offline')) {
+        yield {type:'finish',reason:{kind:'error',failure:{code:'INVALID_REQUEST',message:'reasoning effort none'}}}
+        return
+      }
+      yield {type:'block-start',index:0,blockType:'text'}
+      yield {type:'text-delta',index:0,text:'fallback checkpoint'}
+      yield {type:'block-end',index:0,block:text('fallback checkpoint')}
+      yield {type:'finish',reason:{kind:'stop'}}
+    }
+  }()
+  const remove = llmRuntime.registerAdapter(['offline','reserve'], adapter)
+  const sample = makeAgent(root, 'efforts')
+  live.set(sample.id, sample)
+  sample.model = { current: () => ({ ...model, reasoningEffort: 'high' }) }
+  const setEffort = reasoningEffort => send({sessionId: sample.id, createdAt: sample.session.header.createdAt,
+    req: { action: 'every', steps: 2 }, reasoningEffort })
+  for (const [turn, effort] of [[1, null], [2, 'low']]) {
+    assert.equal((await setEffort(effort)).ok, true)
+    begin(sample, turn)
+    step(sample, turn, 1, {calls:1}); step(sample, turn, 2, {calls:1})
+    await finish(sample, turn)
+    assert.equal(dispatches.pop()[2], effort ?? 'high')
+    assert.equal(sample.model.current().reasoningEffort, 'high')
+    assert.equal(events(sample.session,'compaction/summary').length, turn)
+  }
+  console.log('PASS native follow high and manual low, chat unchanged')
+  const guardedRpc = (req, extra={}) => send({sessionId:guarded.id,createdAt:guarded.session.header.createdAt,req,...extra})
+  const backup = {provider:'reserve',model:'backup'}
+  const config = await guardedRpc({action:'every',steps:95},{backup})
+  assert.deepEqual(config.value.backup,backup)
+  begin(guarded,1)
+  for (let i=1;i<=95;i++) step(guarded,1,i,{calls:1})
+  let advanced = false
+  const pending = preStep(guarded,1,96).then(()=>{ advanced=true })
+  for(let i=0;i<240 && !events(guarded.session,'compaction/end').length;i++) await new Promise(resolve => setTimeout(resolve, 50))
+  await tick()
+  const failed = await guardedRpc({action:'status'})
+  assert.deepEqual(dispatches,[...Array(4).fill(['offline','fixture','low','compaction']),['reserve','backup',undefined,'compaction']],JSON.stringify(events(guarded.session,'compaction/end')))
+  assert.equal(advanced,false)
+  assert.equal(failed.value.holds.length,1)
+  outage=false
+  assert.equal((await guardedRpc({action:'retry'},{hold:failed.value.holds[0].id})).ok,true)
+  await pending
+  assert.equal(advanced,true)
+  assert.equal(events(guarded.session,'step/start').length,95)
+  assert.deepEqual(guarded.options,model)
+  assert.equal(events(guarded.session,'compaction/summary')[0].data.provider,'reserve')
+  assert.equal((await guardedRpc({action:'status'})).value.holds.length,0)
+  await finish(guarded,1)
+  remove()
+  console.log('PASS native 95-step hold, low effort, reserve metadata, retry before step 96')
   await fiber.dispose()
   await assert.rejects(dashboard(), /404/)
   await client.fiber.dispose()
@@ -403,4 +487,5 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1 })
+const watchdog = setTimeout(() => { console.error('Native test stalled'); process.exit(1) }, 25000)
+main().catch(error => { console.error(error); process.exitCode = 1 }).finally(() => clearTimeout(watchdog))

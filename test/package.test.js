@@ -40,7 +40,7 @@ test('install and startup need no project dependencies, build or install hooks',
   for (const name of files.filter(path => path.endsWith('.js'))) {
     const source = text(name)
     for (const [, specifier] of source.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
-      if (specifier !== 'node:crypto') assert.ok(files.includes(specifier.replace(/^\.\//, '')), specifier)
+      if (!['node:crypto', 'node:timers/promises'].includes(specifier)) assert.ok(files.includes(specifier.replace(/^\.\//, '')), specifier)
     }
     assert.doesNotMatch(source, /\bprocess\.(?:env|platform|arch)\b/)
   }
@@ -78,4 +78,45 @@ test('package exports resolve to bundled files and include both locale descripti
       }
     }
   }
+})
+
+test('95 steps: scope capability, legacy writes, and RPC errors use separate paths', async () => {
+  let module, state, error, response
+  const calls = []
+  const window = { __ModuleLoader__: { load(value) { module = value } } }
+  const source = text('client.js').replace("inject: ['slots', 'locale', 'connection']", 'useDashboard, supportsChildren')
+  runInNewContext(source, { window, AbortController, AbortSignal })
+  let index
+  const ui = module.factory(() => ({
+    useRef: current => ({ current }), useEffect() {},
+    useState(value) {
+      const slot = index++
+      return [slot === 0 ? state : value, next => { if (slot === 1) error = next }]
+    },
+  }))
+  const ctx = { connection: { rpc: { call(channel, endpoint, payload) { calls.push(payload); return response } } } }
+  const save = children => {
+    index = 0
+    return ui.useDashboard(ctx, 'a').save({ action: 'every', steps: 95 }, undefined, children)
+  }
+  state = { sessionId: 'a', createdAt: 1, ruleKey: 'old' }
+  response = { ok: true, value: state }
+  assert.equal(ui.supportsChildren(state), false)
+  assert.equal(await save(true), null)
+  assert.equal(error, 'legacyHost')
+  assert.equal(calls.length, 0)
+  assert.equal((await save(false)).saved, true)
+  assert.equal('children' in calls[0], false)
+  state = { ...state, children: false }
+  assert.equal(ui.supportsChildren(state), true)
+  assert.equal(await save(true), null)
+  assert.equal(error, 'incompatible')
+  response = { ok: false, error: { code: 'invalid' } }
+  assert.equal(await save(true), null)
+  assert.equal(error, 'incompatible')
+  response = { ok: true, value: { ...state, children: true } }
+  assert.equal((await save(true)).saved, true)
+  assert.equal(calls.at(-1).children, true)
+  assert.equal(calls.at(-1).req.steps, 95)
+  assert.equal('children' in calls.at(-1).req, false)
 })

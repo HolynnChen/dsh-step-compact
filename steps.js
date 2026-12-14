@@ -1,3 +1,5 @@
+import { validBackup, validReasoningEffort } from './routes.js'
+
 // All counters are derived from durable event boundaries. No prompt or reply text is cached.
 const count = n => Number.isSafeInteger(n) && n >= 0
 const positive = n => count(n) && n > 0
@@ -79,13 +81,17 @@ export const steps = {
 }
 
 const modes = ['every', 'once', 'at', 'turn']
-// Preserve v1 rule storage verbatim. Plugin-only outcomes live independently of rule changes.
+// Old v1 rows without child settings remain valid. Plugin-only outcomes live independently of rule changes.
 export const spec = {
   name: 'local_step_compact', version: 1,
   tables: { rules: { valueSchema: {
     parse(rule) {
-      if (!rule || !modes.includes(rule.mode) || !positive(rule.n) || !count(rule.base) ||
-          !count(rule.createdAt) || (rule.mode === 'at' && rule.n <= rule.base)) {
+      if (!rule || (rule.backup !== undefined && !validBackup(rule.backup)) ||
+          (rule.reasoningEffort !== undefined && !validReasoningEffort(rule.reasoningEffort)) ||
+          !modes.includes(rule.mode) || !positive(rule.n) || !count(rule.base) ||
+          !count(rule.createdAt) || (rule.children !== undefined && (!count(rule.children.since) ||
+            !Array.isArray(rule.children.starts) || !rule.children.starts.every(row => Array.isArray(row) &&
+              row.length === 3 && typeof row[0] === 'string' && count(row[1]) && count(row[2])))) || (rule.mode === 'at' && rule.n <= rule.base)) {
         throw new Error('Invalid step compaction rule')
       }
       return rule

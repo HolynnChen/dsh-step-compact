@@ -1,12 +1,12 @@
 {
   "name": "@local/dsh-step-compact",
-  "version": "1.2.2",
-  "description": "Configure step compaction below the DSH composer. Keep counted steps when editing a limit and confirm before compacting.",
+  "version": "1.6.0",
+  "description": "Configure per-chat step compaction, following the selected reasoning effort or choosing a supported override.",
   "private": true,
   "type": "module",
   "engines": { "dsh": ">=0.2.2-rc.5 <0.3.0" },
   "scripts": {
-    "test": "node --test test/steps.test.js test/package.test.js",
+    "test": "node --test test/steps.test.js test/package.test.js test/retry.test.js",
     "test:native": "node test/run-native.mjs"
   },
   "exports": {
@@ -16,7 +16,7 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "steps.js", "panel.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md"],
+  "files": ["index.js", "steps.js", "panel.js", "routes.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

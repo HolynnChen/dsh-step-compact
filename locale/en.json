@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Step-based compaction",
-    "description": "Click Step compaction below the composer to view progress, model input and compaction counts. Gray means off and green means on. Limit edits keep progress and ask for confirmation if already reached. This per-chat panel works during generation without adding messages. Off by default. Summaries may cost tokens and omit details. Short histories may be skipped."
+    "description": "Click Step compaction below the composer to view progress, model input and compaction counts. Gray means off and green means on. Limit edits keep progress and ask for confirmation if already reached. Optionally apply the same rule to nested sub-agents, which count and compact independently. Summary effort follows the current model by default, with manual choices limited to supported levels. This per-chat panel works during generation without adding messages. Off by default. Summaries may cost tokens and omit details. Short histories may be skipped."
   }
 }

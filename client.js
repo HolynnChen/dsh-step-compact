@@ -7,6 +7,10 @@ window.__ModuleLoader__.load({
     const key = 'localStepCompact', slot = 'conversation.composer.dock'
     const modes = ['every', 'turn', 'once', 'at']
     const zh = {
+      backup: '主模型压缩失败时使用备用模型', provider: '服务商 ID', model: '模型 ID', backupHint: '会将待压缩历史发送给备用服务商，可能产生费用。只用于按步压缩。', backupInvalid: '请填写有效的服务商和模型 ID。',
+      reasoning: '摘要推理强度', followReasoning: '跟随当前模型设置', reasoningHint: '仅用于按步摘要。手动档位需摘要模型支持。',
+      noLevels: '当前模型没有可手动选择的档位。', noReasoningOptions: '未能读取当前模型支持列表；可继续跟随当前设置。', reasoningInvalid: '推理强度无效。', reasoningUnavailable: '无法读取当前模型支持的推理强度；请使用跟随当前。', reasoningUnsupported: '当前模型不支持所选推理强度，请重新选择。',
+      saveFirst: '请先保存或恢复设置，再点「重试压缩」。', savedHold: '保存后，请点「重试压缩」继续。', paused: '压缩暂停', child: '子智能体', main: '主会话', retryNow: '重试压缩', effort: '模型不支持当前推理强度。', limit: '服务商会话轮数已达上限。', protection: '摘要失败会暂停后续请求。', upgrade: '重启 DSH 后可使用压缩保护和备用模型。',
       name: '按步压缩', on: '已启用', off: '未启用', done: '单次已完成', loading: '读取中…', unknown: '状态未知',
       active: '正在压缩', waiting: '等待压缩', next: '下轮第 {n} 步', remaining: '还剩 {n} 步', retryStep: '下步重试',
       label: '{name}，{state}', tip: '{name}，{state}，{status}', progress: '本次压缩进度',
@@ -22,20 +26,26 @@ window.__ModuleLoader__.load({
       historyHint: '全部压缩包含手动、系统和插件成功生成的摘要。', stats: '自 1.1 版起，按步触发 {a} 次，成功 {b} 次。',
       allStats: '全部压缩成功 {a} 次，失败 {b} 次。', context: '当前上下文保留 {n} 步。', last: '最近一次成功压缩在累计第 {n} 步。',
       sentHint: '模型输入按最近一次主模型请求中的历史助手消息数计算。', initial: '本次加载后尚无主模型请求，暂显示上下文保留步数。',
-      scope: '仅当前会话。摘要可能消耗模型额度并省略细节。', saved: '修改已保存', enabled: '已启用', disabled: '已关闭，系统自带压缩不受影响。',
+      scope: '仅当前会话。摘要可能消耗模型额度并省略细节。', children: '同时应用于子智能体', childrenHint: '嵌套的子智能体也按同一规则独立计步和压缩。默认关闭。', childrenOn: '子智能体已启用', reviewChildren: '将同时应用于子智能体', reviewChildCount: '已有 {n} 个子智能体达到新上限，需要确认。', reviewMain: '主会话也达到新上限，将同时压缩主会话。', reviewOnlyChildren: '主会话尚未达到新上限，只会压缩已达标的子智能体。', saved: '修改已保存', enabled: '已启用', disabled: '已关闭，系统自带压缩不受影响。',
+      legacyHost: '按步压缩后台尚未加载子智能体功能。请完全退出并重新打开 DeepSeek Harness。',
+      incompatible: '后台无法识别保存请求，请重启 DeepSeek Harness 后重试。',
       success: '压缩成功', saving: '保存中…', invalid: '请输入有效的正整数。', past: '目标至少为 {n} 步，请避开已压缩的历史。',
       session: '会话暂不可用，请重新打开。', cancelled: '已取消。', saveError: '保存失败，请检查本地存储。',
       readError: '正在重新连接按步压缩插件…', refresh: '重试', unsupported: '当前预设不支持原生压缩。',
       short: '可压缩的历史太短。', summary: '未能生成更短的摘要。', busy: '压缩进行中，请稍后修改。',
       changed: '压缩时历史发生了变化。', commit: '摘要提交失败，请检查会话。', persistence: '摘要保存失败，请检查会话。',
       statsWarning: '按步触发次数暂未持久保存。', reschedule: '完成下一步后再试。', rescheduleTurn: '新一轮将重新计步。',
-      conflict: '压缩进度或规则已更新，请恢复当前值后再修改。', unconfirmed: '未收到保存结果，正在重新读取规则。',
+      conflict: '压缩模型、进度或规则已更新，请恢复当前值后再修改。', unconfirmed: '未收到保存结果，正在重新读取规则。',
       expired: '确认已失效，请重新核对后保存。', reviewTitle: '已达到新上限', reviewBody: '已积累 {a} 步，新上限为 {b} 步。',
       compactName: '压缩', reviewRule: '{before} → {after}', waitForStep: '等待步骤完成',
       reviewHint: '确认后保存新规则并尝试压缩一次。正常空闲时立即执行，运行中或中断后等步骤安全结束。',
       untouched: '取消会保留原规则。', back: '取消', accept: '确认保存并压缩',
     }
     const en = {
+      backup: 'Use a fallback if summarization fails', provider: 'Provider ID', model: 'Model ID', backupHint: 'History will be sent to this provider for scheduled summaries. Charges may apply.', backupInvalid: 'Enter valid provider and model IDs.',
+      reasoning: 'Summary reasoning effort', followReasoning: 'Follow current model', reasoningHint: 'By default, summaries follow this chat’s current model effort. Manual levels come from that model’s supported list. If the summarizer route does not support a selected level, compaction pauses with a warning.',
+      noLevels: 'No manual levels for this model.', noReasoningOptions: 'Could not read this model’s supported levels; follow-current remains available.', reasoningInvalid: 'Invalid reasoning effort.', reasoningUnavailable: 'Could not read this model’s supported levels. Choose follow-current.', reasoningUnsupported: 'This model does not support the selected reasoning effort. Choose another level.',
+      saveFirst: 'Save or reset settings before retrying.', savedHold: 'After saving, click Retry compaction to resume.', paused: 'Compaction paused', child: 'Sub-agent', main: 'Main chat', retryNow: 'Retry compaction', effort: 'Unsupported reasoning effort.', limit: 'Provider turn limit reached.', protection: 'Failed summaries pause further requests.', upgrade: 'Restart DSH to enable protection and fallback.',
       name: 'Step compaction', on: 'On', off: 'Off', done: 'One-shot done', loading: 'Loading…', unknown: 'Status unknown',
       active: 'Compacting', waiting: 'Waiting to compact', next: 'Next turn, step {n}', remaining: '{n} steps left', retryStep: 'Retry next step',
       label: '{name}, {state}', tip: '{name}, {state}, {status}', progress: 'Progress to next compaction',
@@ -51,14 +61,16 @@ window.__ModuleLoader__.load({
       historyHint: 'Compactions include all successful manual, system and scheduled summaries.', stats: 'Since v1.1, {a} scheduled attempts with {b} successful.',
       allStats: 'All sources had {a} successes and {b} failures.', context: 'Current context holds {n} steps.', last: 'Last compacted at step {n} overall.',
       sentHint: 'Model input counts prior assistant messages in the latest main model request.', initial: 'No main request since loading. Showing retained steps instead.',
-      scope: 'This chat only. Summaries may cost tokens and omit details.', saved: 'Changes saved', enabled: 'Enabled', disabled: 'Off. Built-in compaction remains available.',
+      scope: 'This chat only. Summaries may cost tokens and omit details.', children: 'Also apply to sub-agents', childrenHint: 'Nested sub-agents use the same rule and count and compact independently. Off by default.', childrenOn: 'Sub-agents enabled', reviewChildren: 'This will also apply to sub-agents.', reviewChildCount: '{n} sub-agents have reached the new limit and need confirmation.', reviewMain: 'The main chat has also reached the new limit and will be compacted.', reviewOnlyChildren: 'The main chat has not reached the new limit; only the due sub-agents will be compacted.', saved: 'Changes saved', enabled: 'Enabled', disabled: 'Off. Built-in compaction remains available.',
+      legacyHost: 'The plugin backend has not loaded sub-agent support. Fully quit and reopen DeepSeek Harness.',
+      incompatible: 'The backend rejected the settings format. Restart DeepSeek Harness and try again.',
       success: 'Compacted', saving: 'Saving…', invalid: 'Enter a valid positive whole number.', past: 'Choose at least {n} steps to skip already compacted history.',
       session: 'Chat unavailable. Reopen this chat.', cancelled: 'Cancelled.', saveError: 'Save failed. Check local storage.',
       readError: 'Reconnecting to step compaction…', refresh: 'Retry', unsupported: 'This preset does not support native compaction.',
       short: 'Too little history to compact.', summary: 'Could not produce a shorter summary.', busy: 'Wait for compaction to finish before editing.',
       changed: 'History changed during compaction.', commit: 'Could not commit the summary.', persistence: 'Could not save the summary.',
       statsWarning: 'Attempt counts have not been saved.', reschedule: 'Retry after the next completed step.', rescheduleTurn: 'The count resets next turn.',
-      conflict: 'Progress or rule changed. Reset the fields before editing.', unconfirmed: 'Save unconfirmed. Rechecking the rule.',
+      conflict: 'Model, progress or rule changed. Reset the fields before editing.', unconfirmed: 'Save unconfirmed. Rechecking the rule.',
       expired: 'Confirmation expired. Check your settings and save again.', reviewTitle: 'New limit reached', reviewBody: '{a} steps counted against a new limit of {b}.',
       compactName: 'Compact', reviewRule: '{before} → {after}', waitForStep: 'Waiting for a step to finish',
       reviewHint: 'Save and attempt one compaction at the next safe point. Normally this is now if idle, or after a completed step if running or interrupted.',
@@ -89,6 +101,12 @@ window.__ModuleLoader__.load({
       .lsc-pop details{margin:0}.lsc-pop summary{cursor:pointer;padding:4px 0;list-style:revert}.lsc-pop .lsc-info{margin-top:5px;gap:4px 8px}
       .lsc-pop .lsc-editor{border-top:1px solid var(--dsw-alias-border-l1);margin-top:10px;padding-top:13px}.lsc-pop .lsc-fields{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(86px,1fr);gap:10px;margin-bottom:7px}
       .lsc-pop label{display:flex;min-width:0;flex-direction:column;gap:5px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+        .lsc-pop .lsc-option{position:relative;display:flex;align-items:center;gap:3px;margin:8px 0 6px;padding:5px 9px;border-radius:9px;background:var(--dsw-alias-bg-layer-1)}
+      .lsc-pop .lsc-check{flex-direction:row;align-items:center;gap:8px;cursor:pointer;color:var(--dsw-alias-label-primary)}
+      .lsc-pop .lsc-check input{width:16px;height:16px;flex:none;margin:0;padding:0;accent-color:var(--dsw-alias-state-success-primary)}
+      .lsc-pop button.lsc-help{flex:none;width:24px;min-height:24px;padding:0;color:var(--dsw-alias-label-secondary);cursor:help}
+      .lsc-pop .lsc-help:hover,.lsc-pop .lsc-help:focus-visible{color:var(--dsw-alias-label-primary)}
+      .lsc-pop .lsc-tooltip{position:absolute;z-index:2;bottom:100%;inset-inline:0;padding:9px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-overlay);box-shadow:0 3px 15px #0002;font-size:12px;line-height:1.55}
       .lsc-pop :is(select,input){display:block;width:100%;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);height:34px;font-size:13px;border:1px solid var(--dsw-alias-border-l2);padding:4px 8px}
       .lsc-pop input[aria-invalid=true]{border-color:var(--dsw-alias-state-error-primary)}.lsc-pop .lsc-err{color:var(--dsw-alias-state-error-primary)}.lsc-pop .lsc-caution{color:var(--dsw-alias-state-warn-primary)}
       .lsc-pop .lsc-controls{margin-top:13px}.lsc-pop .lsc-controls .lsc-primary{margin-inline-start:auto}.lsc-pop .lsc-quiet{padding-inline:5px}
@@ -107,6 +125,8 @@ window.__ModuleLoader__.load({
     function transport(ctx, sessionId, payload, signal) {
       return ctx.connection.rpc.call('/api', 'local-step-compact', { sessionId, ...payload }, signal)
     }
+    // Hosts before 1.3 omit this flag and reject even children:false.
+    const supportsChildren = state => typeof state?.children === 'boolean'
     // One outstanding read per visible button. Writes supersede older reads.
     function useDashboard(ctx, sessionId) {
       const [state, setState] = useState(null), [error, setError] = useState(null)
@@ -147,24 +167,43 @@ window.__ModuleLoader__.load({
         listen()
         return () => { clearTimeout(timer); job.abort() }
       }, [ctx, sessionId, refresh, saving])
-      async function save(req, review) {
+      async function save(req, review, children, backup, hold, reasoningEffort) {
         if (!state || pending.current || readError) return null
+        if (children && req.action !== 'off' && !supportsChildren(state)) {
+          setError('legacyHost')
+          return null
+        }
         controller.current?.abort()
         const job = new AbortController(), id = ++serial.current
         pending.current = job
         setError(null)
         setSaving(true)
         try {
-          const reply = await transport(ctx, sessionId, { req, createdAt: state.createdAt,
-            expected: state.ruleKey, ...(review ? { review } : {}) }, AbortSignal.any([job.signal, AbortSignal.timeout(15000)]))
+          const payload = { req, createdAt: state.createdAt, expected: state.ruleKey,
+            ...(req.action !== 'off' && supportsChildren(state) && typeof children === 'boolean' ? { children } : {}),
+            ...(review ? { review } : {}),
+            ...(hold ? { hold } : req.action !== 'off' && 'backup' in state && backup !== undefined ? { backup } : {}),
+            ...(!hold && req.action !== 'off' && 'reasoningEffort' in state && reasoningEffort !== undefined ? { reasoningEffort } : {}) }
+          const reply = await transport(ctx, sessionId, payload, AbortSignal.any([job.signal, AbortSignal.timeout(15000)]))
           if (job.signal.aborted || id !== serial.current) return null
           if (!reply.ok) {
             const { code, details } = reply.error
-            if (code === 'confirm' && details?.review && details.mode === req.action && details.threshold === req.steps) return { review: details }
-            setError(Object.hasOwn(zh, code) ? code : 'saveError')
+            if (code === 'confirm' && children && details?.children !== true) { setError('incompatible'); return null }
+            if (code === 'confirm' && details?.review && details.mode === req.action && details.threshold === req.steps &&
+                (details.children === undefined || details.children === children) &&
+                (details.reasoningEffort === undefined || details.reasoningEffort === (reasoningEffort ?? null))) {
+              return { review: { ...details, children: details.children === undefined ? !!children : details.children,
+                childCount: Number.isSafeInteger(details.childCount) ? details.childCount : 0,
+                mainDue: details.mainDue !== false } }
+            }
+            setError(code === 'invalid' ? 'incompatible' : Object.hasOwn(zh, code) ? code : 'saveError')
             return null
           }
           if (reply.value?.sessionId !== sessionId) throw Error()
+          if (children && req.action !== 'off' && reply.value.children !== true) {
+            setError('incompatible')
+            return null
+          }
           setState(reply.value)
           return { saved: true }
         } catch {
@@ -219,9 +258,11 @@ window.__ModuleLoader__.load({
     }
 
     function nextLabel(t, data) {
+      if (data.holds?.length) return t('paused')
       if (data.active || data.compacting) return t('active')
-      if (!data.enabled) return ''
+      if (!data.enabled && !data.children) return ''
       if (data.supported === false) return t('unsupported')
+      if (!data.enabled && data.children) return t('childrenOn')
       if (data.plan.nextTurn) return label(t, 'next', data.rule.n)
       if (data.retry) return t('retryStep')
       if (data.waitForStep) return t('waitForStep')
@@ -251,34 +292,44 @@ window.__ModuleLoader__.load({
             h('div', null, label(t, 'context', data.retained), ' ', t(data.sent === null ? 'initial' : 'sentHint'))),
           data.step && h('span', null, label(t, 'current', data.step))),
         data.statsWarning && h('div', { className: 'lsc-note lsc-caution' }, t('statsWarning')),
-        data.warning && data.enabled && !data.active && !data.compacting && h('div', { className: 'lsc-note lsc-caution', role: 'status' },
+        !data.holds?.length && data.warning && data.enabled && !data.active && !data.compacting && h('div', { className: 'lsc-note lsc-caution', role: 'status' },
           t(data.warning), ' ', data.retry && t(plan.nextTurn ? 'rescheduleTurn' : 'reschedule')))
     }
 
     function Popover({ t, anchor, panelId, close, dashboard, stateLabel }) {
       const { state: data, readError, saving, error, clear, save, reload } = dashboard
       const box = useRef(null), exit = useRef(null), cancel = useRef(null), input = useRef(null)
+      const hintId = useId(), [hint, setHint] = useState(false)
       const messageId = useId(), headingId = useId(), style = usePlacement(anchor, box)
       const [draft, setDraft] = useState(null), [review, setReview] = useState(null)
       const [feedback, setFeedback] = useState(null), previous = useRef(data?.compactions)
+      const children = draft?.children ?? !!data?.children
+      const backup = draft ? draft.backup : data?.backup
+      const reasoningEffort = draft ? draft.reasoningEffort : data?.reasoningEffort ?? null
+      const reasoning = data?.reasoning, efforts = reasoning?.efforts ?? []
+      const reasoningInvalid = reasoningEffort !== null && reasoning?.available && !efforts.some(e => e.id === reasoningEffort)
+      const backupInvalid = backup && (!/^[\w.-]{1,96}$/.test(backup.provider) || !/^[^\s\x00-\x1f\x7f]{1,180}$/.test(backup.model))
       const editing = !!data?.enabled, busy = data?.active || data?.compacting
       const mode = draft?.mode ?? (editing ? data.rule.mode : 'every')
       const value = draft?.value ?? String(editing ? data.rule.n : 20)
       const n = Number(value), opt = data?.options[mode]
-      const dirty = !editing || mode !== data.rule.mode || n !== data.rule.n
+      const dirty = !editing || JSON.stringify(backup) !== JSON.stringify(data.backup) || children !== !!data.children || mode !== data.rule.mode || n !== data.rule.n ||
+        'reasoningEffort' in data && reasoningEffort !== (data.reasoningEffort ?? null)
       const stale = draft && (data?.ruleKey !== draft.original || data.createdAt !== draft.createdAt)
-      const invalid = !data ? null : stale ? 'conflict' : !/^\d+$/.test(value) || n < 1 || !Number.isSafeInteger(n + data.total)
+      const invalid = !data ? null : stale ? 'conflict' : backupInvalid ? 'backupInvalid' : !/^\d+$/.test(value) || n < 1 || !Number.isSafeInteger(n + data.total)
         ? 'invalid' : n < opt.min ? 'past' : null
       const locked = !!readError || saving || !data
-      const blocked = locked || busy || !!invalid || data?.supported === false || !dirty
+      const blocked = locked || busy || (children && !supportsChildren(data)) || !!invalid || !!reasoningInvalid || data?.supported === false || !dirty
       const outdated = !!review && (stale || review.ruleKey !== data?.ruleKey ||
-        review.mode === 'turn' && (review.turns !== data.turns || !data.inTurn))
+        review.reasoningEffort !== undefined && review.reasoningEffort !== (reasoningEffort ?? null) ||
+        review.mainDue && review.mode === 'turn' && (review.turns !== data.turns || !data.inTurn))
       const focus = el => el?.focus({ preventScroll: true })
       const back = () => { setReview(null); clear() }
       const reset = () => { setDraft(null); setFeedback(null); back() }
-      const change = (next, text) => {
+      const change = (next, text, scope = children, route = backup, effort = reasoningEffort) => {
         clear(); setFeedback(null)
-        setDraft({ mode: next, value: text, original: draft?.original ?? data.ruleKey, createdAt: draft?.createdAt ?? data.createdAt })
+        setDraft({ mode: next, value: text, children: scope, backup: route, reasoningEffort: effort,
+          original: draft?.original ?? data.ruleKey, createdAt: draft?.createdAt ?? data.createdAt })
       }
       useEffect(() => {
         const outside = event => {
@@ -315,12 +366,12 @@ window.__ModuleLoader__.load({
       async function commit(action, proof) {
         if (locked || (action !== 'off' && (blocked || outdated))) return
         setFeedback(null)
-        const result = await save(action === 'off' ? { action } : { action, steps: n }, proof)
+        const result = await save(action === 'off' ? { action } : { action, steps: n }, proof, children, backup, undefined, reasoningEffort)
         if (result?.review) { setReview(result.review); return }
         setReview(null)
         if (result?.saved) {
           setDraft(null)
-          setFeedback(action === 'off' ? 'disabled' : editing ? 'saved' : 'enabled')
+          setFeedback(action === 'off' ? 'disabled' : data.holds?.length ? 'savedHold' : editing ? 'saved' : 'enabled')
         }
       }
       function preview() {
@@ -339,13 +390,45 @@ window.__ModuleLoader__.load({
                 : next === 'at' && n <= data.total ? String(data.total + 20) : value)
             } }, ...modes.map(k => h('option', { key: k, value: k }, t(k))))),
           h('label', null, t('threshold'), h('input', { ref: input, type: 'text', inputMode: 'numeric', maxLength: 16,
-            value, disabled: locked || busy || !!stale, 'aria-invalid': !!invalid, 'aria-describedby': messageId,
+            value, disabled: locked || busy || !!stale, 'aria-invalid': ['invalid','past'].includes(invalid), 'aria-describedby': messageId,
             onChange: e => change(mode, e.target.value.trim()) }))),
         h('div', { id: messageId, className: 'lsc-mini' + (invalid ? ' lsc-err' : ''), 'aria-live': 'polite' }, preview()),
+        'reasoningEffort' in data && h(React.Fragment, null,
+          h('div', { className: 'lsc-fields', style: { gridTemplateColumns: '1fr' } },
+            h('label', null, t('reasoning'), h('select', { value: reasoningEffort ?? '', disabled: locked || busy || !!stale,
+              'aria-invalid': !!reasoningInvalid, onChange: e => change(mode, value, children, backup, e.target.value || null) },
+              h('option', { value: '' }, t('followReasoning') + (reasoning?.selection?.reasoningEffort ? ' · ' + reasoning.selection.reasoningEffort : '')),
+              ...efforts.map(e => h('option', { key: e.id, value: e.id }, e.name)),
+              reasoningEffort && !efforts.some(e => e.id === reasoningEffort) &&
+                h('option', { disabled: true, value: reasoningEffort }, reasoningEffort + ' · ' + t('unknown'))))),
+          h('div', { className: 'lsc-mini' }, t('reasoningHint')),
+          (!reasoning?.available || !efforts.length) && h('div', { className: 'lsc-mini lsc-caution' }, t(reasoning?.available ? 'noLevels' : 'noReasoningOptions')),
+          reasoningInvalid && h('div', { className: 'lsc-mini lsc-err', role: 'alert' }, t('reasoningUnsupported'))),
+        h('div', { className: 'lsc-option' },
+          h('label', { className: 'lsc-check' },
+            h('input', { type: 'checkbox', checked: children, disabled: !supportsChildren(data) || locked || busy || !!stale,
+              onChange: e => change(mode, value, e.target.checked) }), t('children')),
+          h('button', { type: 'button', className: 'lsc-help', 'aria-label': t('children') + ' ?',
+            'aria-describedby': hintId, onPointerEnter: e => { if (e.pointerType !== 'touch') setHint(true) },
+            onPointerLeave: () => setHint(false), onFocus: () => setHint(true), onBlur: () => setHint(false),
+            onClick: () => setHint(true), onKeyDown: e => {
+              if (e.key === 'Escape' && hint) { e.stopPropagation(); setHint(false) }
+            } }, icon('M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M7.7 7.5a2.3 2.3 0 1 1 3.6 1.9Q10 10.2 10 11.3M10 14h.01', 15)),
+          h('span', { id: hintId, className: 'lsc-tooltip', role: 'tooltip', hidden: !hint }, t('childrenHint'))),
+        !supportsChildren(data) && h('div', { className: 'lsc-mini lsc-caution', role: 'status' }, t('legacyHost')),
+        'backup' in data ? h(React.Fragment, null,
+          h('label', { className: 'lsc-check lsc-option' }, h('input', { type: 'checkbox', checked: !!backup,
+            disabled: locked || busy || !!stale, onChange: e => change(mode, value, children, e.target.checked ? (data.backup ?? { provider: 'oltd', model: 'gpt-reserve' }) : null) }), t('backup')),
+          backup && h('div', { className: 'lsc-fields', style: { gridTemplateColumns: '1fr 1.5fr' } },
+            ...['provider', 'model'].map(k => h('label', { key: k }, t(k), h('input', { value: backup[k], autoComplete: 'off', spellCheck: false,
+              disabled: locked || busy || !!stale, maxLength: k === 'model' ? 180 : 96,
+              onChange: e => change(mode, value, children, { ...backup, [k]: e.target.value.trim() }) })))),
+          h('div', { className: 'lsc-mini' }, t('protection'), ' ', backup && t('backupHint')))
+          : h('div', { className: 'lsc-mini lsc-caution' }, t('upgrade')),
         stale && h('button', { type: 'button', onClick: reset }, t('reset')),
         h('div', { className: 'lsc-mini' }, t('scope')),
         h('div', { className: 'lsc-row lsc-controls' },
-          editing && h('button', { type: 'button', className: 'lsc-quiet', disabled: locked || !!stale, onClick: () => commit('off') }, t('disable')),
+          (editing || data.children) && h('button', { type: 'button', className: 'lsc-quiet', disabled: locked || !!stale, onClick: () => commit('off') }, t('disable')),
           h('button', { type: 'button', className: 'lsc-primary', disabled: blocked, onClick: () => commit(mode) },
             t(saving ? 'saving' : editing ? 'apply' : 'enable'))))
       const confirmation = review && h('div', { className: 'lsc-review' },
@@ -353,14 +436,18 @@ window.__ModuleLoader__.load({
         h('div', { id: messageId },
           !outdated && data.rule && h('p', null, h('strong', null, t('reviewRule', {
             before: label(t, data.rule.mode + 'Rule', data.rule.n), after: label(t, review.mode + 'Rule', review.threshold) }))),
-          !outdated && h('p', null, t('reviewBody', { a: Math.max(review.elapsed, opt.elapsed), b: review.threshold })),
-          !outdated && h('p', null, t('reviewHint')),
+          !outdated && review.childCount > 0 && h('p', null, label(t, 'reviewChildCount', review.childCount), ' ',
+            t(review.mainDue ? 'reviewMain' : 'reviewOnlyChildren')),
+          !outdated && review.mainDue && h('p', null, t('reviewBody', { a: Math.max(review.elapsed, opt.elapsed), b: review.threshold })),
+          !outdated && h('p', null, t(data?.holds?.length ? 'savedHold' : 'reviewHint')),
+          !outdated && backup && h('p', { className: 'lsc-caution' }, backup.provider + '/' + backup.model, ' ', t('backupHint')),
+          !outdated && 'reasoningEffort' in data && h('p', null, t('reasoning'), ' · ', reasoningEffort ?? t('followReasoning')),
           !outdated && h('p', { className: 'lsc-mini' }, t('scope'), ' ', t('untouched')),
           outdated && h('p', { className: 'lsc-err', role: 'alert' }, t('expired'))),
         h('div', { className: 'lsc-row' },
           h('button', { type: 'button', className: 'lsc-cancel', ref: cancel, disabled: saving, onClick: outdated ? reset : back }, t('back')),
           h('button', { type: 'button', className: 'lsc-primary', disabled: blocked || outdated || armed !== review.review,
-            onClick: () => commit(review.mode, review.review) }, t(saving ? 'saving' : 'accept'))))
+            onClick: () => commit(review.mode, review.review) }, t(saving ? 'saving' : data?.holds?.length ? 'apply' : 'accept'))))
       return createPortal(h('section', { id: panelId, ref: box, role: 'dialog',
         'aria-labelledby': review ? headingId + '-review' : headingId, 'aria-describedby': review ? messageId : undefined,
         className: 'lsc-pop', style, onClick: e => e.stopPropagation(), onPointerDown: e => e.stopPropagation(),
@@ -371,11 +458,16 @@ window.__ModuleLoader__.load({
           if (e.key === 'Enter' && e.target === input.current) { e.preventDefault(); if (!e.repeat && !review) commit(mode) }
         } },
         h('div', { className: 'lsc-head' }, icon(symbol, 17), h('strong', { id: headingId }, t('name')),
-          h('span', { className: editing && !readError ? 'lsc-on' : 'lsc-mute' }, stateLabel),
+          h('span', { className: (editing || data?.children) && !readError ? 'lsc-on' : 'lsc-mute' }, stateLabel),
           h('button', { type: 'button', ref: exit, className: 'lsc-close', 'aria-label': t('close'), title: t('close'),
             onClick: () => close(true) }, icon('M5 5l10 10M15 5L5 15', 17))),
         readError && h('div', { className: 'lsc-err', role: 'status' }, t(readError), h('button', { type: 'button', onClick: reload }, t('refresh'))),
         data?.supported === false && h('div', { className: 'lsc-caution' }, t('unsupported')),
+        !review && !!data?.holds?.length && draft && h('div', { className: 'lsc-note lsc-caution' }, t('saveFirst'), h('button', { type: 'button', onClick: reset }, t('reset'))),
+        !review && data?.holds?.map((item, i) => h('div', { key: item.id, className: 'lsc-option lsc-caution', role: 'alert' },
+          h('span', { style: { flex: 1 } }, t(item.child ? 'child' : 'main'), item.child ? ' #' + (i + 1) : '', ' · ', t('total'), ' ', item.total, ' · ', t(item.reason)),
+          h('button', { type: 'button', className: 'lsc-primary', disabled: locked || !!draft || !item.waiting,
+            onClick: () => save({ action: 'retry' }, undefined, undefined, undefined, item.id) }, t(item.waiting ? 'retryNow' : 'active')))),
         review ? confirmation : data && h(React.Fragment, null, h(Numbers, { data, t }), fields),
         error && h('div', { className: 'lsc-note lsc-err', role: 'alert' }, label(t, error, opt?.min)),
         feedback && !error && !readError && h('div', { className: 'lsc-note lsc-good', role: 'status' }, t(feedback))), document.body)
@@ -389,17 +481,17 @@ window.__ModuleLoader__.load({
         if (restore) anchor.current?.focus({ preventScroll: true })
       }, [])
       const { state: data, readError } = dashboard
-      const on = !!data?.enabled && !readError
-      const stateLabel = t(readError ? 'unknown' : !data ? 'loading' : data.plan.done ? 'done' : on ? 'on' : 'off')
+      const on = !!(data?.enabled || data?.children) && !readError
+      const stateLabel = t(readError ? 'unknown' : !data ? 'loading' : data.plan.done ? (data.children ? 'childrenOn' : 'done') : on ? 'on' : 'off')
       const status = data && !readError && nextLabel(t, data)
       const tip = t(status ? 'tip' : 'label', { name: t('name'), state: stateLabel, status: status || '' })
       return h(React.Fragment, null, h('style', null, css),
-        h('button', { type: 'button', className: 'lsc-trigger', ref: anchor, 'data-on': on,
+        h('button', { type: 'button', className: 'lsc-trigger', style: data?.holds?.length ? { color: 'var(--dsw-alias-state-warn-primary)' } : undefined, ref: anchor, 'data-on': on,
           'aria-label': tip, title: tip, 'aria-haspopup': 'dialog', 'aria-expanded': open, 'aria-controls': open ? panelId : undefined,
           onClick: e => { e.stopPropagation(); if (open) close(true); else { dashboard.clear(); setOpen(true) } },
           onKeyDown: e => { if (e.key === 'Escape' && open) { e.stopPropagation(); close(true) } } },
           icon(on ? 'M3 10h14M6 3l4 4 4-4M7 14l2.5 2.5L14 12' : symbol),
-          h('span', { className: 'lsc-text' }, t('name')), h('span', { className: 'lsc-short' }, t('compactName')),
+          h('span', { className: 'lsc-text' }, t(data?.holds?.length ? 'paused' : 'name')), h('span', { className: 'lsc-short' }, t(data?.holds?.length ? 'paused' : 'compactName')),
           icon(open ? 'M5 7.5l5 5 5-5' : 'M5 12.5l5-5 5 5', 12, 'lsc-caret')),
         open && h(Popover, { key: data?.createdAt ?? 0, t, anchor, panelId, close, dashboard, stateLabel }))
     }

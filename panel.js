@@ -1,5 +1,6 @@
 // A single exact, owner-only DSH Connection route. It speaks Connection's unary
 // envelope so the desktop and browser clients both use their own transport.
+import { validBackup, validReasoningEffort } from './routes.js'
 import { validRequest, steps } from './steps.js'
 
 export const endpoint = 'local-step-compact'
@@ -49,12 +50,27 @@ export class Changes {
 export function installPanel(ctx, service) {
   const { changes } = service
   ctx.sessionProjections.onChanged((session, key) => {
-    if (key === steps.key) changes.notify(session)
+    if (key === steps.key) {
+      if (service.holds.has(session)) {
+        const state = service.projection.stateOf(session)
+        if (state.compacted >= service.holds.get(session).total && !service.active.has(session)) service.clearHold(session)
+      }
+      changes.notify(session)
+    }
   })
   ctx.on('agent/created', ({ agent }) => { changes.notify(agent.session) })
   ctx.on('agent-preset/selected', id => {
     const agent = ctx.agents.get(id)
     if (agent) changes.notify(agent.session)
+  })
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'model/selection' || event.type === 'request/header') changes.notify(session)
+  })
+  ctx.on('llm/models-updated', provider => {
+    for (const agent of ctx.agents.list()) if (service.selection(agent)?.provider === provider) changes.notify(agent.session)
+  })
+  ctx.on('llm/adapters-updated', () => {
+    for (const agent of ctx.agents.list()) changes.notify(agent.session)
   })
   ctx.connection.fetch.register({
     path: `/api/${endpoint}`, methods: ['POST'], requestBody: 'buffered',
@@ -71,12 +87,17 @@ export function installPanel(ctx, service) {
       const reject = (code, details = {}) => respond({ ok: false, error: { code, message: code, details } })
       const accept = value => respond({ ok: true, value })
       const payload = packet.payload
-      if (!exact(payload, ['sessionId', 'req', 'after', 'createdAt', 'expected', 'review'])) return reject('invalid')
-      const { sessionId: id, req, after, createdAt, expected, review } = payload
-      if (!validId(id) || !validRequest(req) || req.action === 'help' || (after !== undefined &&
+      if (!exact(payload, ['sessionId', 'req', 'after', 'createdAt', 'expected', 'review', 'children', 'backup', 'reasoningEffort', 'hold'])) return reject('invalid')
+      const { sessionId: id, req, after, createdAt, expected, review, children, backup, reasoningEffort, hold } = payload
+      const retry = req?.action === 'retry' && exact(req, ['action']) && typeof hold === 'string' && hold.length === 36
+      if ((hold !== undefined && !retry) || (retry && (review !== undefined || children !== undefined || backup !== undefined || reasoningEffort !== undefined))) return reject('invalid')
+      if (backup !== undefined && (['off', 'status'].includes(req?.action) || backup !== null && !validBackup(backup))) return reject('backupInvalid')
+      if (reasoningEffort !== undefined && (['off', 'status'].includes(req?.action) || reasoningEffort !== null && !validReasoningEffort(reasoningEffort))) return reject('reasoningInvalid')
+      if (!validId(id) || (!retry && !validRequest(req)) || req.action === 'help' || (after !== undefined &&
           (req.action !== 'status' || !Number.isSafeInteger(after) || after < 0))) return reject('invalid')
-      if (expected !== undefined && (req.action === 'status' || typeof expected !== 'string' || expected.length > 150)) return reject('invalid')
+      if (expected !== undefined && (req.action === 'status' || typeof expected !== 'string' || expected.length > 1024)) return reject('invalid')
       if (review !== undefined && (!req.steps || typeof review !== 'string' || review.length !== 36)) return reject('invalid')
+      if (children !== undefined && (typeof children !== 'boolean' || ['off', 'status'].includes(req.action))) return reject('invalid')
       const signal = request.signal
       try {
         if (service.closed || signal.aborted) return reject('cancelled')
@@ -84,12 +105,18 @@ export function installPanel(ctx, service) {
         if (current?.session.header.origin === 'subagent') return reject('session')
         if (req.action !== 'status') {
           if (!Number.isSafeInteger(createdAt) || createdAt < 0) return reject('session')
+          if (retry && !current) return reject('expired')
           const { agent } = current ? { agent: current } : await ctx.sessionController.resolveAgent(id)
           if (!agent || agent.session.id !== id || agent.session.header.createdAt !== createdAt ||
               agent.session.header.origin === 'subagent' || agent !== ctx.agents.get(id)) return reject('session')
-          const result = await service.request(agent, req, signal, { expected, review })
+          if (retry) {
+            if (expected !== undefined && expected !== service.snapshot(agent.session, agent).ruleKey) return reject('conflict')
+            if (!service.retry(agent, hold)) return reject('expired')
+            return accept(await service.panelSnapshot(agent.session, agent, signal))
+          }
+          const result = await service.request(agent, req, signal, { expected, review, children, backup, reasoningEffort })
           if (result.kind === 'error') return reject(result.code ?? 'saveError', result.details)
-          return accept(service.snapshot(agent.session, agent))
+          return accept(await service.panelSnapshot(agent.session, agent, signal))
         }
         // Subscribe synchronously with the revision check. A slow or background
         // page cannot lose a revision between two reads. Cold sessions stay cold.
@@ -100,14 +127,15 @@ export function installPanel(ctx, service) {
         }
         if (service.closed || signal.aborted) return reject('cancelled')
         const live = ctx.agents.get(id)
-        if (live) return live.session.header.origin === 'subagent' ? reject('session') : accept(service.snapshot(live.session, live))
+        if (live) return live.session.header.origin === 'subagent' ? reject('session') : accept(await service.panelSnapshot(live.session, live, signal))
         const value = await ctx.sessionQuery.inspectSession(id, session => {
           if (session.header.origin === 'subagent' || session.id !== id) return null
-          return { ...service.snapshot(session), revision: 0 }
+          return { ...service.snapshot(session), revision: 0,
+            reasoning: { selection: null, available: false, efforts: [] } }
         }, signal)
         const promoted = ctx.agents.get(id)
         if (promoted?.session.header.origin === 'subagent') return reject('session')
-        return value ? accept(promoted ? service.snapshot(promoted.session, promoted) : value) : reject('session')
+        return value ? accept(promoted ? await service.panelSnapshot(promoted.session, promoted, signal) : value) : reject('session')
       } catch { return reject(signal.aborted ? 'cancelled' : 'readError') }
     },
   })

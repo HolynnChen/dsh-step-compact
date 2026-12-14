@@ -7,6 +7,23 @@ import { endpoint } from '../panel.js'
 
 async function harness(records = new Map(), totals = new Map()) {
   const listeners = {}, calls = [], logs = [], agents = new Map()
+  agents.list = () => [...agents.values()]
+  const rootOf = agent => {
+    if (!agent?.session) return undefined
+    if (agent.session.header.origin !== 'subagent') return agents.get(agent.id) === agent ? agent : undefined
+    const seen = new Set()
+    let current = agent
+    while (current?.session?.header?.origin === 'subagent') {
+      if (seen.has(current)) return undefined
+      seen.add(current)
+      const parentId = current.session.header.parentSession
+      if (typeof parentId !== 'string') return undefined
+      current = agents.get(parentId)
+      if (!current) return undefined
+    }
+    if (!current || seen.has(current) || current.session.header.origin === 'subagent') return undefined
+    return agents.get(current.id) === current ? current : undefined
+  }
   const outcomes = {
     get: key => totals.get(key),
     async put(key, row) { totals.set(key, structuredClone(metricsSpec.tables.outcomes.valueSchema.parse(row))) },
@@ -28,6 +45,7 @@ async function harness(records = new Map(), totals = new Map()) {
   }
   const host = {
     calls, records, logs, table, engine, totals, outcomes, listeners, agents,
+    subagents: { rootOf },
     storageDomain: { async open(d) {
       if (d === metricsSpec) return { table: () => outcomes, async close() {} }
       assert.equal(d, spec)
@@ -59,7 +77,8 @@ async function harness(records = new Map(), totals = new Map()) {
     const s = { id, header: h, surface: { nodes: [], contentGeneration: 0 }, seq: 0, state: steps.init(h, inherited),
       messages: [], deriveMessages() { return this.messages } }
     const a = {
-      id, session: s, status: 'running', preset: engine,
+      id, session: s, status: 'running', preset: engine, modelSelection: undefined,
+      model: { current: () => a.modelSelection },
       panel: (req = { action: 'status' }, rest = {}, signal) => host.rpc({ sessionId: id, createdAt: h.createdAt, req, ...rest }, signal),
       emit(type, data, surfaceOp) {
         const seq = s.seq++
@@ -227,12 +246,24 @@ test('no-op or failed summary: no spin, no reset, allow a later step', async () 
       if (failure === 'failed') agent.emit('compaction/end', { error: 'no shrink' })
       throw new Error('do not print task input')
     }
-    await a.command('once 1'); a.step(1); await a.pre(); await a.pre(); await a.idle()
+    await a.command('once 1'); a.step(1)
+    let admitted = false
+    const pending = a.pre().then(d => { admitted = true; return d })
+    await tick()
     assert.equal(h.calls.length, 1); assert.equal(a.session.state.compacted, 0)
-    assert.match((await a.command('status')).text, /下一步完成后会再试/)
     assert.doesNotMatch(h.logs.join(''), /task input/)
-    h.attempt = null; a.step(2); await a.pre(); a.step(3); await a.pre()
-    assert.deepEqual(h.calls.map(c => c.total), [1, 2])
+    h.attempt = null
+    if (failure === 'empty') {
+      assert.equal(admitted, true); a.step(2); await a.pre()
+      assert.deepEqual(h.calls.map(c => c.total), [1, 2])
+    } else {
+      assert.equal(admitted, false)
+      const hold = (await a.panel()).value.holds[0].id
+      assert.ok((await a.panel({action:'retry'}, {hold})).ok)
+      assert.equal((await pending).kind, 'enter')
+      assert.equal((await a.panel({action:'retry'}, {hold})).ok, false)
+      assert.deepEqual(h.calls.map(c => c.total), [1, 1])
+    }
   }
 })
 
@@ -358,7 +389,12 @@ test('per-turn state resets at new turns, shows next turn after success, failed 
   assert.equal(value.turns, 2); assert.equal(value.turnSteps, 0); assert.equal(value.plan.left, 2)
   a.step(1, 2); a.step(2, 2)
   h.attempt = agent => { agent.emit('compaction/start', {}); agent.emit('compaction/end', { error: 'failed' }); throw Error('error') }
-  await a.pre(); await a.pre(); value = (await a.panel()).value
+  const stop = new AbortController()
+  const admission = a.pre(undefined, stop.signal)
+  await tick(); value = (await a.panel()).value
+  assert.equal(value.holds.length, 1)
+  stop.abort(); await admission
+  assert.equal((await a.panel()).value.holds.length, 0)
   assert.equal(value.attempts, 2); assert.equal(value.compactions, 1); assert.equal(value.triggered, 2)
   assert.equal(value.succeeded, 1); assert.equal(value.retry, true); assert.equal(value.warning, 'summary')
   a.emit('turn/end', { turn: 2, reason: { kind: 'completed' } }); await a.idle()
@@ -608,4 +644,147 @@ test('a rejected persistence operation never starts the confirmed summary', asyn
   assert.equal((await a.panel(req, proof)).error.code, 'expired')
   assert.equal((await a.panel()).value.rule.n, 10)
   await a.idle(); assert.equal(h.calls.length, 0)
+})
+
+const childOf = (h, parent, id) => h.make(id, { origin: 'subagent', parentSession: parent.id })
+for (const mode of ['every', 'turn', 'once', 'at']) {
+  test(`opt-in ${mode}: nested, independent agents, separate roots, opt-out`, async () => {
+    const h = await harness(), a = h.make(), b = h.make('b')
+    const c = childOf(h, a, 'c'), other = childOf(h, b, 'other')
+    assert.equal((await a.panel()).value.children, false)
+    const req = limit(2, mode)
+    assert.equal((await a.panel(req, { children: true })).value.children, true)
+    const d = childOf(h, c, 'd')
+    for (const x of [a, c, d, other]) { x.step(1); await x.idle() }
+    assert.equal(h.calls.length, 0)
+    for (const x of [a, c, d, other]) { x.step(2); await x.idle() }
+    assert.deepEqual(h.calls.map(x => x.id), ['a','c','d'])
+    assert.equal((await a.panel()).value.total, 2)
+    assert.equal((await c.panel(req)).ok, false)
+    assert.equal((await a.panel({ action: 'off' })).value.children, false)
+    d.step(1, 2); d.step(2, 2); await d.idle()
+    assert.equal(h.calls.length, 3)
+  })
+}
+
+test('existing child keeps only post-opt-in steps; child-only review cannot be redirected', async () => {
+  const h = await harness(), a = h.make(), c = childOf(h, a, 'c')
+  await a.panel(limit(8)); a.step(1); c.step(1); c.step(2)
+  assert.equal((await a.panel(limit(8), { children: true })).value.plan.elapsed, 1)
+  c.step(3); c.step(4); await c.idle()
+  const req = limit(2), preview = await a.panel(req, { children: true })
+  const proof = reviewed(preview)
+  assert.equal(preview.error.details.childCount, 1)
+  assert.equal(preview.error.details.mainDue, false)
+  assert.equal(h.calls.length, 0)
+  assert.equal((await a.panel(req, { ...proof, children: false })).ok, false)
+  assert.equal((await a.panel(req, { ...proof, children: true })).ok, true)
+  await tick(); assert.deepEqual(h.calls.map(x => x.id), ['c'])
+  assert.equal((await a.panel(req, { children: false })).value.children, false)
+  c.step(5); c.step(6); await c.idle(); a.step(2); await a.idle()
+  assert.deepEqual(h.calls.map(x => x.id), ['c', 'a'])
+})
+
+test('detached and unmanaged children fail closed and the panel validates scope', async () => {
+  const h = await harness(), a = h.make(), c = childOf(h, a, 'c')
+  assert.equal((await a.panel(limit(1), { children: 'true' })).ok, false)
+  await a.panel(limit(1), { children: true })
+  h.subagents.rootOf = () => { throw Error('not managed') }
+  c.step(1); await c.idle(); assert.equal(h.calls.length, 0)
+})
+
+test('idle failure blocks admission; stale or unrelated clicks cannot resume', async () => {
+  const h = await harness(), a = h.make(), b = h.make('b')
+  await a.panel(limit(95))
+  for (let i=1;i<=95;i++) a.step(i)
+  a.emit('turn/end', { turn: 1, reason: {kind:'completed'} })
+  h.attempt = x => { x.emit('compaction/end', {error:'limit'}); throw Error('session_turn_limit_exceeded') }
+  await a.idle()
+  const status = (await a.panel()).value, hold = status.holds[0].id
+  assert.equal(status.holds[0].reason, 'limit')
+  assert.equal((await b.panel({action:'retry'}, {hold})).ok, false)
+  a.emit('turn/start', {turn:2})
+  let done=false
+  const waiting = a.pre().then(d => {done=true;return d})
+  await tick(); assert.equal(done,false)
+  const backup = {provider:'oltd',model:'gpt-reserve'}
+  const proof = reviewed(await a.panel(limit(95), {backup}))
+  assert.equal((await a.panel(limit(95), {...proof,backup})).ok,true)
+  assert.equal((await a.panel({action:'retry'}, {hold,expected:status.ruleKey})).ok,false)
+  h.attempt=null
+  assert.equal((await a.panel({action:'retry'}, {hold})).ok,true)
+  assert.equal((await waiting).kind,'enter'); assert.equal(a.session.state.total,95)
+  assert.equal((await a.panel()).value.plan.elapsed,0)
+  assert.equal((await a.panel(limit(95),{backup:null})).value.backup,null)
+  assert.equal((await a.panel(limit(95),{backup:{provider:'',model:'xx'}})).ok,false)
+})
+
+test('retry is scoped to the owner and a disabled child is released',async()=>{
+  const h=await harness(),a=h.make(),c=childOf(h,a,'cc')
+  await a.panel(limit(2),{children:true}); c.step(1);c.step(2)
+  h.attempt=()=>{throw Error('reasoning effort')}
+  const pending=c.pre();await tick()
+  const [hold]=(await a.panel()).value.holds
+  assert.equal(hold.child,true);assert.equal(hold.reason,'effort')
+  assert.ok((await a.panel(limit(2),{children:false})).ok)
+  assert.equal((await pending).kind,'enter');assert.deepEqual((await a.panel()).value.holds,[])
+})
+
+test('reasoning follows the current selection, manual choices stay route-compatible, and normal requests pass through',async()=>{
+  const { compatible, reasoningInfo }=await import('../routes.js')
+  let resolves=0, supported=[{id:'low',name:'Low'},{id:'medium',name:'Medium'},{id:'high',name:'High'}]
+  const llm={resolveModelInfo:async()=>{resolves++;return{reasoning:{efforts:supported,defaultEffort:'none'}}}}
+  const options={purpose:'compaction',provider:'p',model:'m'}
+  assert.equal((await compatible(llm,options,{selection:{reasoningEffort:'high'}})).reasoningEffort,'high')
+  assert.equal((await compatible(llm,options,{reasoningEffort:'medium'})).reasoningEffort,'medium')
+  await assert.rejects(compatible(llm,options,{reasoningEffort:'max'}),/reasoning effort/i)
+  assert.equal((await compatible(llm,options,{selection:{reasoningEffort:'none'}})).reasoningEffort,'low')
+  const ordinary={...options,purpose:undefined}
+  assert.equal(await compatible(llm,ordinary,{selection:{reasoningEffort:'high'}}),ordinary)
+  assert.equal(resolves,4)
+  assert.deepEqual(await reasoningInfo(llm,{provider:'p',model:'m',reasoningEffort:'high'}),{
+    selection:{provider:'p',model:'m',reasoningEffort:'high'},available:true,efforts:supported,
+  })
+  assert.equal(spec.tables.rules.valueSchema.parse({mode:'every',n:4,base:0,createdAt:5}).reasoningEffort,undefined)
+  assert.throws(()=>spec.tables.rules.valueSchema.parse({mode:'every',n:4,base:0,createdAt:5,reasoningEffort:null}))
+})
+
+test('panel exposes supported levels, persists a manual override, and rejects stale or unsupported choices',async()=>{
+  const h=await harness(),a=h.make()
+  a.modelSelection={provider:'p',model:'main',reasoningEffort:'high'}
+  h.llm={async resolveModelInfo(provider,model){
+    return{reasoning:{efforts:provider==='p'?[{id:'low',name:'Low'},{id:'high',name:'High'}]:[{id:'low',name:'Low'}]}}
+  }}
+  const initial=(await a.panel()).value
+  assert.deepEqual(initial.reasoning.efforts,[{id:'low',name:'Low'},{id:'high',name:'High'}])
+  assert.equal(initial.reasoning.selection.reasoningEffort,'high')
+  const saved=await a.panel(limit(8),{expected:initial.ruleKey,reasoningEffort:'high'})
+  assert.equal(saved.ok,true)
+  assert.equal(saved.value.reasoningEffort,'high')
+  assert.equal(h.records.get('a').reasoningEffort,'high')
+  const current=saved.value
+  a.modelSelection={provider:'other',model:'small',reasoningEffort:'low'}
+  assert.equal((await a.panel(limit(10),{expected:current.ruleKey,reasoningEffort:'low'})).error.code,'conflict')
+  const refreshed=(await a.panel()).value
+  assert.deepEqual(refreshed.reasoning.efforts,[{id:'low',name:'Low'}])
+  assert.equal((await a.panel(limit(10),{expected:refreshed.ruleKey,reasoningEffort:'high'})).error.code,'reasoningUnsupported')
+  const follow=await a.panel(limit(10),{expected:refreshed.ruleKey,reasoningEffort:null})
+  assert.equal(follow.ok,true)
+  assert.equal(follow.value.reasoningEffort,null)
+  assert.equal(h.records.get('a').reasoningEffort,undefined)
+})
+
+test('95 steps: enabling child scope on an existing limit saves and retains progress', async () => {
+  const h = await harness(), a = h.make(), c = childOf(h, a, 'c')
+  const req = limit(95)
+  await a.panel(req)
+  a.step(1); c.step(1)
+  const before = (await a.panel()).value
+  const saved = await a.panel(req, { expected: before.ruleKey, children: true })
+  assert.equal(saved.ok, true)
+  const after = (await a.panel()).value
+  assert.equal(after.children, true)
+  assert.equal(after.rule.n, 95)
+  assert.equal(after.plan.elapsed, 1)
+  assert.equal(h.calls.length, 0)
 })

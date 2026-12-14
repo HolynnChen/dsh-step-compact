@@ -9,6 +9,7 @@
 !/client.js
 !/panel.js
 !/steps.js
+!/routes.js
 !/icon.svg
 !/locale/
 /locale/*
@@ -19,4 +20,5 @@
 !/test/steps.test.js
 !/test/native.cjs
 !/test/run-native.mjs
+!/test/retry.test.js
 !/test/package.test.js
